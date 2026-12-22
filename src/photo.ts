@@ -3,9 +3,10 @@ import { CITYMAP_GLSL } from "./citymap";
 import { SKY_GLSL } from "./sky";
 import { HASH, U } from "./materials";
 import type { Pack, Tile } from "./tile.worker";
+import { prefetchCity } from "./tileCache";
 
 const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190];
-type Spec = { key: string } & { [K in (typeof TIERS)[number]]?: Pack | null };
+type Spec = { key: string; ring?: boolean } & { [K in (typeof TIERS)[number]]?: Pack | null };
 type Index = { directory?: string; ground: number; credits: string[]; chunks: Spec[] };
 type Shown = { tier: number; group: Group; fade: { value: number }; free(): void };
 type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean; box: Box3; seen: number; retry: number; errors: number };
@@ -23,7 +24,7 @@ const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray u
       if(uFade<1.&&(uFade>=0.?grain>uFade:grain<=-uFade)) discard;
       if(uSee.w>0.&&vP.y>uSee.y+3.5){ vec3 to=uSee.xyz-cameraPosition; float u=dot(vP-cameraPosition,to)/dot(to,to); if(u<.97&&length(vP-cameraPosition-to*clamp(u,0.,1.))<mix(5.,11.,grain)*uSee.w) discard; }
       vec3 n=normalize(cross(dFdx(vP),dFdy(vP))); vec3 eye=cameraPosition-vP; float dist=length(eye); eye/=dist; if(dot(n,eye)<0.) n=-n;
-      vec3 at=vec3(vUv,vLayer), tex=texture(uTiles,at).rgb; float lum=lumOf(tex), sunny=max(dot(n,uSunDir),0.), up=above(vP), px=length(fwidth(vP));
+      vec3 at=vec3(vUv,vLayer), tex=texture(uTiles,at,-.3).rgb; float lum=lumOf(tex), sunny=max(dot(n,uSunDir),0.), up=above(vP), px=length(fwidth(vP));
       vec4 city=texture2D(uMap,mapUv(vP.xz));
       vec3 soft=textureLod(uTiles,at,2.5).rgb; float sl=lumOf(soft)+.004;
       float green=max(smoothstep(.02,.22,(soft.g-max(soft.r,soft.b))/sl),smoothstep(-.02,.07,(soft.g-soft.r)/sl)*smoothstep(.12,.38,(soft.g-soft.b)/sl)), brown=smoothstep(.0,.25,(soft.r-soft.b)/sl)*(1.-smoothstep(.35,.62,(soft.r-soft.g)/sl))*(1.-smoothstep(.12,.30,sl));
@@ -86,10 +87,11 @@ export async function photoCity(renderer: WebGLRenderer) {
     return { spec, bounds, box, have: [], busy: false, seen: 0, retry: 0, errors: 0 };
   });
   const frustum = new Frustum(), viewProjection = new Matrix4();
+  let preload: ReturnType<typeof prefetchCity> | undefined;
   const workers = Array.from({ length: Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
   const waiting = new Map<number, (t: Tile) => void>(), jobs: { run(): void; cost: number }[] = [];
   for (const w of workers) w.onmessage = (e: MessageEvent<Tile>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
-  let next = 0, busy = 0, first = true;
+  let next = 0, busy = 0, detailed = 0, first = true;
   const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city" }); });
   const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
   const see = new Vector4();
@@ -131,17 +133,28 @@ export async function photoCity(renderer: WebGLRenderer) {
     for (let i = 1; i < TIERS.length; i++) if (c.spec[TIERS[i]!] && (d < REACH[i]! * (now >= i ? 1.3 : 1) || (!want && !c.spec.far))) want = i;
     return want;
   }
-  function look(camera: PerspectiveCamera, destination: Vector3 | undefined, ahead?: { x: number; z: number }) {
+  function look(camera: PerspectiveCamera, focus: Vector3, destination: Vector3 | undefined, ahead?: { x: number; z: number }) {
     const eye = camera.position, now = performance.now();
+    if (!preload && index.directory === "packed") {
+      const distance = (p: Pack) => gap(p.bounds, focus.x, focus.z);
+      preload = prefetchCity(TIERS.map(tier => chunks.flatMap(({ spec }) => spec[tier] ? [spec[tier]] : [])
+        .sort((a, b) => distance(a) - distance(b))), distance);
+    }
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const want: { c: Chunk; tier: number; rank: number }[] = [];
+    const horizon: Chunk[] = [];
     for (const c of chunks) {
       const arrival = destination ? gap(c.bounds, destination.x, destination.z) : Infinity;
       if (!frustum.intersectsBox(c.box) && arrival > 300) {
-        if (!c.busy && c.have.length && now - c.seen > 6000) {
-          for (const shown of c.have) shown.free();
-          c.have.length = 0;
+        // Retain the outer skyline in every direction. Keep recently seen base
+        // meshes longer than fine detail so a quick turn does not restart decoding.
+        if (c.spec.ring) {
+          if (!c.busy && !c.have.length && c.retry <= now) horizon.push(c);
+        } else if (!c.busy && c.have.length && now - c.seen > 6000) {
+          for (const shown of c.have.splice(1)) shown.free();
+          c.have[0]!.group.visible = true;
+          if (now - c.seen > 20000) c.have.pop()!.free();
         }
         continue;
       }
@@ -149,16 +162,37 @@ export async function photoCity(renderer: WebGLRenderer) {
       if (c.busy || c.retry > now) continue;
       // Prefetch the destination's base mesh, not street detail for a passing camera.
       if (destination && c.have.length) continue;
-      const d = Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40));
+      const distance = Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40));
+      // A building under the crosshairs can be much farther away than the
+      // pavement below the camera. Favor it without pulling in street detail.
+      const center = gap(c.bounds, focus.x, focus.z);
+      const d = Math.min(distance, Math.max(260, distance * 0.62 + center));
       const tier = pick(c, d), base = c.spec.far ? 0 : tier;
       const mx = (c.bounds[0] + c.bounds[2]) / 2 - eye.x, mz = (c.bounds[1] + c.bounds[3]) / 2 - eye.z;
       const behind = ahead && gap(c.bounds, eye.x, eye.z) > 0 && mx * ahead.x + mz * ahead.z < 0.35 * Math.hypot(mx, mz) ? 600 : 0;
-      if (!c.have.length) want.push({ c, tier: base, rank: Math.min(d + behind, arrival + 200) });
-      else if (c.have.at(-1)!.tier !== tier) { if (tier === 0) { const [a, b] = [c.have[0]!, c.have.at(-1)!]; if (a !== b) { a.group.visible = true; c.busy = true; swap(c, b, a); } } else want.push(c.have.at(-1)!.tier === 0 && tier > 1 && c.spec.near ? { c, tier: 1, rank: d + behind + 100 } : { c, tier, rank: d + behind + 350 }); }
+      const shown = c.have.at(-1);
+      if (!shown) {
+        want.push({ c, tier: base, rank: Math.min(d + behind, center + 250, arrival + 200, c.spec.ring ? 2400 : 4200) });
+      } else if (shown.tier !== tier) {
+        if (tier === 0) {
+          const fallback = c.have[0]!;
+          if (fallback !== shown) { fallback.group.visible = true; c.busy = true; swap(c, shown, fallback); }
+        } else {
+          const next = shown.tier === 0 && tier > 1 && c.spec.near ? 1 : tier;
+          want.push({ c, tier: next, rank: d + behind + (next === 1 ? 100 : 350) });
+        }
+      }
     }
     want.sort((a, b) => a.rank - b.rank);
-    const capacity = first ? workers.length * 2 : destination ? 3 : workers.length;
-    for (const { c, tier } of want.slice(0, Math.max(0, capacity - busy))) {
+    const pending = want.length;
+    preload?.prioritizeView(!!(destination || pending || busy));
+    if (!pending && !destination) for (const c of horizon) want.push({ c, tier: 0, rank: Infinity });
+    const capacity = destination ? 4 : !pending ? 2 : first ? workers.length * 3 : workers.length * 2;
+    for (const { c, tier } of want) {
+      if (busy >= capacity) break;
+      // Large texture packs must not occupy every slot while base tiles are missing.
+      if (tier > 0 && detailed >= 3) continue;
+      if (tier > 0) detailed++;
       c.busy = true; busy++;
       void build(c.spec[TIERS[tier]!]!, tier).then((s) => {
         c.errors = 0;
@@ -167,10 +201,10 @@ export async function photoCity(renderer: WebGLRenderer) {
       }).catch((e: unknown) => {
         c.retry = performance.now() + Math.min(30000, 1000 * 2 ** c.errors++);
         console.warn("photo", e); c.busy = false;
-      }).finally(() => { busy--; });
+      }).finally(() => { busy--; if (tier > 0) detailed--; });
     }
-    if (first && !want.length && !busy) first = false;
-    return want.length + busy;
+    if (first && !pending) first = false;
+    return pending + busy;
   }
   const fades = new Set<{ c: Chunk; from: Shown; to: Shown; u: number }>();
   const swap = (c: Chunk, from: Shown, to: Shown) => { fades.add({ c, from, to, u: 0 }); };
@@ -185,5 +219,5 @@ export async function photoCity(renderer: WebGLRenderer) {
     while (jobs.length && performance.now() - t0 < budget) { const j = jobs[0]!; if (j.cost > room) break; room -= j.cost; jobs.shift(); j.run(); }
   }
   const tiers = (x: number, z: number, r: number) => chunks.filter((c) => gap(c.bounds, x, z) < r).map((c) => `${c.have.at(-1)?.tier ?? "-"}/${pick(c, gap(c.bounds, x, z))}`).join(" ");
-  return { tiers, group, credits: index.credits.join(", "), look, step, see };
+  return { tiers, group, get prefetch() { return preload?.stats; }, credits: index.credits.join(", "), look, step, see };
 }

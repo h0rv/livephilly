@@ -1,5 +1,7 @@
+import { tileCache } from "./tileCache";
+
 type Span = [offset: number, count: number];
-export type Pack = { file: string; parts?: number; bounds: [number, number, number, number]; bytes: number; records: { pos: Span; uv: Span; index: Span; image: Span }[] };
+export type Pack = { file: string; parts?: number; transfer?: number; bounds: [number, number, number, number]; bytes: number; records: { pos: Span; uv: Span; index: Span; image: Span }[] };
 export type TilePart = { w: number; h: number; images: Uint8Array[]; position: Int16Array; uv: Uint16Array; index: Uint32Array };
 export type Tile = { id: number; parts: TilePart[]; origin: [number, number, number]; scale: number; radius: number; center: [number, number, number]; error?: string };
 
@@ -15,9 +17,18 @@ self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; directory: str
   const { id, pack, directory } = e.data;
   try {
     const load = async (suffix: string) => {
-      const r = await fetch(`/photo/${directory}/${pack.file}${suffix}`, { signal: AbortSignal.timeout(45000) });
+      const url = `/photo/${directory}/${pack.file}${suffix}`;
+      const cache = directory === "packed" ? await tileCache : null;
+      const cached = await cache?.match(url).catch(() => undefined);
+      const r = cached ?? await fetch(url, { priority: "high", signal: AbortSignal.timeout(45000) });
       if (!r.ok) throw new Error(`${pack.file}${suffix}: ${r.status}`);
-      return r.arrayBuffer();
+      if (directory !== "packed") return r.arrayBuffer();
+      try {
+        return await new Response(r.body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      } catch (error) {
+        if (cached) await cache?.delete(url);
+        throw error;
+      }
     };
     const data = pack.parts
       ? await new Blob(await Promise.all(Array.from({ length: pack.parts }, (_, i) => load(`.${i}`)))).arrayBuffer()

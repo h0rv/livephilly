@@ -13,7 +13,7 @@ try {
   let requests = 0, bytes = 0;
   page.on('pageerror', error => errors.push(error.message));
   page.on('response', response => {
-    if (!response.url().includes('/photo/tiles/')) return;
+    if (!response.url().includes('/photo/packed/')) return;
     requests++;
     bytes += Number(response.headers()['content-length'] ?? 0);
     if (!response.ok()) errors.push(`${response.status()} ${response.url()}`);
@@ -38,6 +38,7 @@ try {
         p95ms: Math.round(times[Math.floor(times.length * 0.95)]),
         renderWidth: document.querySelector('#scene').width,
         remaining: window.__lp.photoLeft,
+        prefetch: window.__lp.prefetch,
       };
     }, { phase, duration });
     console.log(phase, { ...stats, requests, tileMB: Math.round(bytes / 1e6) });

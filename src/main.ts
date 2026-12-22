@@ -10,7 +10,8 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { Fleet, height, KINDS } from "./fleet";
 import type { GeoResult } from "./geo.worker";
 import { Live, loadRoads, pose, loadRoutes, Subway, toXZ, type Kind, under } from "./live";
-import { groundMaterial, U } from "./materials";
+import { U } from "./materials";
+import overviewUrl from "./overview.webp";
 import { initTonight } from "./tonight";
 import { Airport } from "./airport";
 import { lift, loadGround } from "./ground";
@@ -27,8 +28,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const q = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("scene");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-const maxRatio = () => Math.min(devicePixelRatio, 1.5);
-let ratio = maxRatio();
+const maxRatio = () => Math.min(devicePixelRatio, 2, Math.max(1, Math.sqrt(3_500_000 / (innerWidth * innerHeight))));
+let ratio = Math.min(1.5, maxRatio());
 renderer.setPixelRatio(ratio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const scene = new THREE.Scene();
@@ -220,7 +221,25 @@ const fallM = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, u
   fragmentShader: `uniform float uSnowing; uniform vec3 uC; varying float vA; void main(){ vec2 p=gl_PointCoord-.5; float a=uSnowing>.5?smoothstep(.5,.2,length(p)):smoothstep(.045,.0,abs(p.x))*smoothstep(.5,.2,abs(p.y))*.45; gl_FragColor=vec4(uC*.8+.35,a*vA*.85); }` });
 const fallP = new THREE.Points(fallG, fallM); fallP.frustumCulled = false; fallP.renderOrder = 20; scene.add(fallP);
 
-const base = new THREE.Mesh(new THREE.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), groundMaterial(4)); base.receiveShadow = true; scene.add(base);
+// A single citywide photograph underneath the streamed meshes covers holes
+// during cold starts, quick turns and network retries, including at night.
+const overview = new THREE.TextureLoader().load(overviewUrl);
+overview.colorSpace = THREE.SRGBColorSpace;
+overview.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+const base = new THREE.Mesh(new THREE.PlaneGeometry(26000, 26000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+  uniforms: { uOverview: { value: overview }, uSunDir: U.uSunDir, uSkyCol: U.uSkyCol, uSunCol: U.uSunCol, uNight: U.uNight },
+  vertexShader: `varying vec2 vUv;
+    void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `varying vec2 vUv; uniform sampler2D uOverview; uniform vec3 uSunDir,uSkyCol,uSunCol; uniform float uNight;
+    void main(){
+      vec3 c=texture2D(uOverview,vUv).rgb;
+      vec3 light=mix(uSkyCol*1.25+uSunCol*max(0.,uSunDir.y),vec3(1.),smoothstep(.0,.42,uSunDir.y));
+      gl_FragColor=vec4(c*(light+uNight*vec3(.08,.08,.10)),1.);
+    }`,
+}));
+base.position.y = -30;
+base.renderOrder = 100;
+scene.add(base);
 
 const NAMES: [string, number, number, number, number][] = [
   ["City Hall", -75.1636, 39.9526, 185, 1], ["Comcast Technology Center", -75.1707, 39.9551, 355, 1], ["One Liberty Place", -75.1681, 39.9525, 300, 2], ["Art Museum", -75.181, 39.9656, 45, 1], ["30th Street Station", -75.1818, 39.9557, 50, 1],
@@ -426,7 +445,7 @@ function tuneResolution(seconds: number) {
   stable = missed <= 1 ? stable + 1 : 0;
   const ceiling = maxRatio(), floor = Math.min(0.8, ceiling);
   const next = missed >= 10 ? Math.max(floor, ratio - 0.15)
-    : stable >= 8 && !photoLeft ? Math.min(ceiling, ratio + 0.1) : ratio;
+    : stable >= 4 && !photoLeft ? Math.min(ceiling, ratio + 0.1) : ratio;
   missed = samples = 0;
   if (Math.abs(next - ratio) < 0.01) return;
   ratio = next; stable = 0; resize();
@@ -482,8 +501,8 @@ function frame(t: number) {
   const d = camera.position.y + camera.position.distanceTo(controls.target) * 0.2, near = THREE.MathUtils.clamp(d * 0.03, 1, 40);
   if (Math.abs(near / camera.near - 1) > 0.1) { camera.near = near; camera.updateProjectionMatrix(); }
   if (photo && t >= nextLook) {
-    photoLeft = photo.look(camera, flight?.g1, facing());
-    nextLook = t + (photoLeft || flight || follow ? 65 : 150);
+    photoLeft = photo.look(camera, controls.target, flight?.g1, facing());
+    nextLook = t + (photoLeft || flight || follow ? 40 : 100);
   }
   stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value); if (live) spots.draw(live, camera, follow, on, 1 - wx().fog * 0.85); drawLabels(); drawTags();
   const w = wx(); fallM.uniforms.uSnowing!.value = w.snow > w.rain ? 1 : 0; fallM.uniforms.uAmt!.value = Math.max(w.rain, w.snow); fallP.visible = w.rain + w.snow > 0.02;
@@ -506,7 +525,7 @@ async function start() {
   ]);
   ships.setWater(geo.flats[2]!.position, geo.flats[2]!.index);
   bakeCityMap(renderer, geo.flats, trees, lamps);
-  base.position.y = -16; atmo.uniforms.uHaze!.value = 0.000012;
+  atmo.uniforms.uHaze!.value = 0.000012;
   photo = city; scene.add(city.group);
   $("credit").textContent = `Imagery: ${city.credits.replace(/\.$/, "")}. ${$("credit").textContent}`;
   await loadRoutes().then(async (r) => {
@@ -526,4 +545,4 @@ async function start() {
 }
 start().catch((e) => { $("now").textContent = `The city could not load. ${e instanceof Error ? e.message : ""}`; });
 
-Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });
+Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get prefetch() { return photo?.prefetch; }, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });

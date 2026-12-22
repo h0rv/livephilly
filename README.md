@@ -24,9 +24,11 @@ bun run build
 bunx vite preview
 ```
 
-`pipeline/export.mjs` checks each indexed pack against its recorded size and copies every level into `dist/photo/`. The export splits packs over 24 MiB into parts that the browser reassembles before decoding. It never copies the capture cache. The full build needs about 5.2 GB of space.
+`pipeline/export.mjs` checks each indexed pack against its recorded size, splits packs over 24 MiB and compresses each part with gzip. Browser workers use `DecompressionStream` to unpack the files. The 5.21 GB source takes 2.47 GB to transfer in full. The capture cache stays local.
 
-The browser requests tiles around the camera view. During a flight it loads a base mesh at the destination and waits until arrival to choose finer detail. Tile URLs include a hash of the file contents. Cloudflare tells browsers they can reuse these files for a year without checking again. The index still revalidates on each visit.
+The first frame uses a citywide image baked from the saved meshes. If you change the capture, run `node pipeline/overview.mjs` to regenerate `src/overview.webp` before building. The viewer fills in the 3D view first, keeps the horizon in memory and gives more detail to buildings near the center of the screen.
+
+Desktop browsers also cache the base city and nearby blocks in the background. Add `?prefetch=all` to cache every detail level, `?prefetch=base` for the base city only or `?prefetch=off` for visible tiles only. Data Saver disables background downloads. Touch devices and slow connections default to the base city. Browsers can limit or clear stored data. Tile URLs include a content hash and stay fresh for a year. The index revalidates on each visit.
 
 Run `node pipeline/bench.mjs` after a build to measure frame rate, frame times and tile requests in Chrome. It uses a 1280 by 720 viewport and a fixed flight from the skyline to City Hall. It blocks external feeds so changes in live data do not affect the comparison. The reported render width shows when the viewer reduced resolution to keep up.
 
