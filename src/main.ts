@@ -2,6 +2,9 @@ import "@fontsource-variable/archivo/wdth.css";
 import "./style.css";
 import { photoCity } from "./photo";
 import { compact, safeMode } from "./device";
+import { headlights } from "./headlights";
+import { intro } from "./intro";
+import { loadTraffic, type Traffic } from "./traffic";
 const root = import.meta.env.BASE_URL;
 import * as THREE from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
@@ -16,7 +19,7 @@ import overviewUrl from "./overview.webp";
 import { initTonight } from "./tonight";
 import { Airport } from "./airport";
 import { lift, loadGround } from "./ground";
-import { bakeCityMap } from "./citymap";
+import { bakeCityMap, CITYMAP_GLSL } from "./citymap";
 import { createShips, type ShipItem } from "./ships";
 import { dots } from "./dots";
 import { navigation } from "./navigate";
@@ -107,6 +110,7 @@ function fly(name: string, ms = 2600) {
 }
 fly(q.get("view") ?? "skyline", 0);
 canvas.addEventListener("pointerdown", () => { flight = null; });
+const opening = intro(camera, controls, calm || safeMode || !!q.get("tv") || !!q.get("ride") || !!q.get("fireworks"));
 
 type Wx = "live" | "clear" | "cloud" | "rain" | "snow" | "fog";
 let wxOk = false;
@@ -163,7 +167,7 @@ function light() {
   hemi.color.copy(mean).multiplyScalar(1 / level).lerp(new THREE.Color("#ffffff"), 0.5);
   hemi.groundColor.copy(hor).multiplyScalar(1 / Math.max(hor.r, hor.g, hor.b, 1e-4)).lerp(new THREE.Color("#8d8375"), 0.5).multiplyScalar(0.7);
   hemi.intensity = 0.45 + 6.6 * level ** 0.85 * (1 + 0.55 * ss(w.cloud, 0.4, 1));
-  renderer.toneMappingExposure = 1.1 + night * 0.25;
+  renderer.toneMappingExposure = 1.0 + night * 0.35;
   atmo.uniforms.uAO.value = 0.25;
   U.uNight.value = ss(-alt, 0, 7); U.uSkyCol.value.copy(hor).lerp(zen, 0.45); U.uSunDir.value.copy(sunV); U.uSunCol.value.copy(tint).multiplyScalar(day * (1 - w.cloud * 0.9)); U.uSunAz.value.copy(sky.uniforms.uSunAz.value); U.uWind.value.z = w.wind;
   const hr = p.hour + p.minute / 60;
@@ -171,7 +175,7 @@ function light() {
   U.uSnow.value = w.cover; U.uWet.value = w.rain;
   const d = p.doy;
   U.uLeaf.value = bump(d, 92, 122, 304, 338); U.uFall.value = ss(d, 278, 312); U.uBloom.value = bump(d, 84, 95, 106, 118); U.uGinkgo.value = bump(d, 300, 314, 328, 336);
-  U.uFogCol.value.copy(hor); U.uFogD.value = 0.00008 + w.fog * 0.0004;
+  U.uFogCol.value.copy(hor); U.uFogD.value = 0.000055 + w.fog * 0.00042;
   bloom.strength = 0.12 + night * 0.46; bloom.threshold = 1.15 - night * 0.4;
 
   $("clock").textContent = t.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
@@ -181,7 +185,7 @@ function light() {
   const [rise, set] = sunriseSunset(t, p), ms = t.getTime(), away = offset !== 0 || wxMode !== "live";
   const parts = [`${t.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" })}, ${clockOf(t)}`, wxMode !== "live" ? `${wxMode} (chosen)` : wxOk ? `${Math.round(live0.temp)}°F, ${live0.text}` : "weather unavailable", ms < rise ? `sunrise ${clockOf(rise)}` : `sunset ${clockOf(set)}`];
   if (away) parts.unshift("Not live"); $("back").hidden = !away;
-  if (!loaded) parts.splice(0, parts.length, "Loading the city");
+  if (!loaded || opening.on && opening.live < 1) parts.splice(0, parts.length, opening.text);
   $("now").textContent = parts.join(" · ");
 }
 
@@ -193,9 +197,9 @@ async function bin(name: string) {
 }
 
 const fleet = new Fleet(scene);
-const on = new Map<Kind | "bikes" | "lines" | "ships", boolean>();
+const on = new Map<Kind | "bikes" | "lines" | "ships" | "cars", boolean>();
 for (const k of Object.keys(KINDS) as Kind[]) on.set(k, true);
-on.set("bikes", true); on.set("lines", false); on.set("ships", true);
+on.set("bikes", true); on.set("lines", false); on.set("ships", true); on.set("cars", true);
 const ships = createShips({ autoPoll: q.get("feeds") !== "off" }); scene.add(ships.group);
 let afloat: ShipItem[] = [];
 
@@ -242,14 +246,18 @@ const overview = new THREE.TextureLoader().load(overviewUrl);
 overview.colorSpace = THREE.SRGBColorSpace;
 overview.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 const base = new THREE.Mesh(new THREE.PlaneGeometry(26000, 26000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
-  uniforms: { uOverview: { value: overview }, uSunDir: U.uSunDir, uSkyCol: U.uSkyCol, uSunCol: U.uSunCol, uNight: U.uNight },
-  vertexShader: `varying vec2 vUv;
-    void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-  fragmentShader: `varying vec2 vUv; uniform sampler2D uOverview; uniform vec3 uSunDir,uSkyCol,uSunCol; uniform float uNight;
+  uniforms: { uOverview: { value: overview }, uSunDir: U.uSunDir, uSkyCol: U.uSkyCol, uSunCol: U.uSunCol, uNight: U.uNight, uMap: U.uMap, uRivers: U.uRivers, uRise: U.uRise, uCenter: U.uCenter },
+  vertexShader: `varying vec2 vUv,vAt;
+    void main(){ vUv=uv; vAt=position.xz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `varying vec2 vUv,vAt; uniform vec2 uCenter; uniform float uRise;
+    ${CITYMAP_GLSL} uniform sampler2D uOverview; uniform vec3 uSunDir,uSkyCol,uSunCol; uniform float uNight;
     void main(){
       vec3 c=texture2D(uOverview,vUv).rgb;
       vec3 light=mix(uSkyCol*1.25+uSunCol*max(0.,uSunDir.y),vec3(1.),smoothstep(.0,.42,uSunDir.y));
-      gl_FragColor=vec4(c*(light+uNight*vec3(.08,.08,.10)),1.);
+      c*=light+uNight*vec3(.30,.21,.15);
+      if(uRise<2e4){ float water=smoothstep(.3,.7,riverAt(vAt)); vec3 dusk=mix(vec3(1.),vec3(.55,.52,.56),1.-smoothstep(.0,.3,uSunDir.y));
+        vec3 plan=mix(mix(vec3(.64,.61,.55),vec3(.24,.40,.48),water)*dusk,mix(vec3(.020,.027,.040),vec3(.010,.040,.070),water),uNight); c=mix(c,plan,smoothstep(uRise-120.,uRise+40.,distance(vAt,uCenter))); }
+      gl_FragColor=vec4(c,1.);
     }`,
 }));
 base.position.y = -30;
@@ -267,7 +275,7 @@ function drawLabels() {
     const d = camera.position.distanceTo(l.p), v = P.copy(l.p).project(camera);
     l.w ||= l.e.offsetWidth;
     const x = (v.x * 0.5 + 0.5) * innerWidth, y = (0.5 - v.y * 0.5) * innerHeight;
-    const show = v.z < 1 && d > 120 && d < 5200 / l.tier && (d < 1100 || (camera.position.y - l.p.y) / d > 0.17) && x > l.w / 2 + 10 && x < innerWidth - l.w / 2 - 10 && y > (x < 480 || x > innerWidth - 340 ? 120 : 24) && y < innerHeight - 90 && !(x > innerWidth - 170 && y > innerHeight - 250) && !document.querySelector(".panel:not([hidden])") && !follow && !station?.on && !taken.some(([a, b, w]) => Math.abs(a - x) < (w + l.w) / 2 + 8 && Math.abs(b - y) < 18);
+    const show = v.z < 1 && d > 120 && d < 5200 / l.tier && (d < 1100 || (camera.position.y - l.p.y) / d > 0.17) && x > l.w / 2 + 10 && x < innerWidth - l.w / 2 - 10 && y > (x < 480 || x > innerWidth - 340 ? 120 : 24) && y < innerHeight - 90 && !(x > innerWidth - 170 && y > innerHeight - 250) && !document.querySelector(".panel:not([hidden])") && !follow && !opening.on && !station?.on && !taken.some(([a, b, w]) => Math.abs(a - x) < (w + l.w) / 2 + 8 && Math.abs(b - y) < 18);
     if (show) taken.push([x, y, l.w]);
     l.e.style.opacity = show ? "1" : "0";
     if (show) l.e.style.transform = `translate(${(x - l.w / 2).toFixed(1)}px,${y.toFixed(1)}px)`;
@@ -275,14 +283,14 @@ function drawLabels() {
 }
 
 const buttons = new Map<string, { b: HTMLButtonElement; n: HTMLElement }>();
-function layerButton(key: Kind | "bikes" | "lines" | "ships", label: string, color: string) {
+function layerButton(key: Kind | "bikes" | "lines" | "ships" | "cars", label: string, color: string) {
   const b = document.createElement("button"), n = document.createElement("b"), s = document.createElement("span");
-  n.style.background = color; n.textContent = key === "lines" ? "" : "…"; s.textContent = label; b.append(n, s); b.ariaPressed = String(on.get(key)); b.ariaLabel = label;
+  n.style.background = color; n.textContent = key === "lines" || key === "cars" ? "" : "…"; s.textContent = label; b.append(n, s); b.ariaPressed = String(on.get(key)); b.ariaLabel = label;
   b.onclick = () => { on.set(key, !on.get(key)); b.ariaPressed = String(on.get(key)); };
   buttons.set(key, { b, n }); $("layers").append(b);
 }
 for (const [k, v] of Object.entries(KINDS)) layerButton(k as Kind, k === "subway" || k === "jersey" ? `${v.label} (timetable)` : v.label, v.color);
-layerButton("ships", "Ships", "#4f7f8f"); layerButton("bikes", "Indego bikes", "#1a8787"); layerButton("lines", "Subway tunnels and lines", "#66707c");
+layerButton("ships", "Ships", "#4f7f8f"); layerButton("bikes", "Indego bikes", "#1a8787"); layerButton("lines", "Subway tunnels and lines", "#66707c"); if (!safeMode) layerButton("cars", "Street traffic (simulated)", "#9aa0a6");
 {
   const b = document.createElement("button"), n = document.createElement("b"), s = document.createElement("span");
   n.style.background = "#ff5a3c"; s.textContent = "Street closures"; b.ariaLabel = "Street closures today"; b.ariaPressed = "false"; b.append(n, s); $("layers").append(b);
@@ -518,7 +526,8 @@ function tuneResolution(seconds: number) {
   if (Math.abs(next - ratio) < 0.01) return;
   ratio = next; stable = 0; resize();
 }
-const spots = dots(() => ratio); scene.add(spots.points);
+const spots = dots(() => ratio), beams = headlights(() => ratio); scene.add(spots.points, beams.points);
+let traffic: Traffic | null = null;
 const ride = { c0: new THREE.Vector3(), g0: new THREE.Vector3(), id: "", u: 0, h: 0, c: new THREE.Vector3(), g: new THREE.Vector3(), at: new THREE.Vector3() };
 const camGoal = new THREE.Vector3(), lookGoal = new THREE.Vector3();
 const face = new THREE.Vector3();
@@ -531,9 +540,11 @@ function frame(t: number) {
   const raw = (t - last) / 1000, dt = Math.min(0.1, raw); last = t; frames++;
   U.uTime.value += dt; wall += raw * 1000; const drift = Date.now() - wall; wall += Math.abs(drift) > 1500 ? drift : drift * Math.min(1, dt * 0.5);
   if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); celebrate(); mini(live, on); lit = t; }
-  boom.step(dt);
+  boom.step(dt); opening.step(dt, photo?.progress(controls.target) ?? null); fleet.group.visible = opening.live > 0;
   photo?.step(dt); live?.step(dt, wall); ships.group.visible = offset === 0 && on.get("ships")!; ships.step(dt, camera);
-  if (subway) { const p = philly(now()), sec = p.sec + (now().getTime() % 1000) / 1000; subway.step(p.key, p.dow, sec); if (live) jersey?.step(live, p.key, p.dow, sec); }
+  const p = philly(now()), sec = p.sec + (now().getTime() % 1000) / 1000;
+  if (subway) { subway.step(p.key, p.dow, sec); if (live) jersey?.step(live, p.key, p.dow, sec); }
+  if (loaded && traffic && on.get("cars")) traffic.step(dt, sec, live);
   const v = follow ? live?.vehicles.get(follow) : undefined, surface = !!v && v.kind !== "subway";
   lines.visible = on.get("lines")! && !surface; fleet.subwayVisible = !surface;
   steer(dt, v ? ride.u === 1 && ride.id === v.id : !flight);
@@ -565,6 +576,9 @@ function frame(t: number) {
     orbit(dt); controls.update();
     lookGoal.set(THREE.MathUtils.clamp(controls.target.x, -4300, 3900), THREE.MathUtils.clamp(controls.target.y, 0, 400), THREE.MathUtils.clamp(controls.target.z, -3600, 6300)).sub(controls.target);
     controls.target.add(lookGoal); camera.position.add(lookGoal);
+    const outside = Math.hypot(Math.max(-4300 - camera.position.x, 0, camera.position.x - 4100), Math.max(-3700 - camera.position.z, 0, camera.position.z - 6400));
+    const floor = 1100 * THREE.MathUtils.smoothstep(outside, 0, 400);
+    if (camera.position.y < floor) { camera.position.y += (floor - camera.position.y) * (1 - Math.exp(-dt * 5)); camera.lookAt(controls.target); }
     if (camera.position.y < 4) camera.position.y = 4;
   }
   const d = camera.position.y + camera.position.distanceTo(controls.target) * 0.2, near = THREE.MathUtils.clamp(d * 0.03, 1, 40);
@@ -573,7 +587,7 @@ function frame(t: number) {
     photoLeft = photo.look(camera, controls.target, flight?.g1, facing());
     nextLook = t + (photoLeft || flight || follow ? 40 : 100);
   }
-  stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value); if (live) spots.draw(live, camera, follow, on, 1 - wx().fog * 0.85); drawLabels(); drawTags();
+  stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value, traffic); beams.draw(traffic, on.get("cars")! && opening.live > 0); if (live) spots.draw(live, camera, follow, on, (1 - wx().fog * 0.85) * opening.live); drawLabels(); drawTags();
   const w = wx(); fallM.uniforms.uSnowing!.value = w.snow > w.rain ? 1 : 0; fallM.uniforms.uAmt!.value = Math.max(w.rain, w.snow); fallP.visible = w.rain + w.snow > 0.02;
   sky.renderClouds(camera, dt, w.wind);
   composer.render(dt);
@@ -588,12 +602,13 @@ const geoWorker = (buildings: ArrayBuffer, ground: ArrayBuffer) => new Promise<G
 });
 async function start() {
   resize(); requestAnimationFrame(frame);
-  const [city, geo, trees, lamps] = await Promise.all([
+  if (!safeMode) loadTraffic(`${root}data/streets.bin`).then((t) => { traffic = t; const plan = opening.streets(t); if (plan) scene.add(plan); }).catch((e) => console.warn("traffic", e));
+  const [city, geo, trees, lamps, rivers] = await Promise.all([
     photoCity(renderer), bin("ground").then(g => geoWorker(new ArrayBuffer(4), g)),
-    bin("trees"), bin("lamps"), loadGround(),
+    bin("trees"), bin("lamps"), bin("rivers").then(g => geoWorker(new ArrayBuffer(4), g)), loadGround(),
   ]);
   ships.setWater(geo.flats[2]!.position, geo.flats[2]!.index);
-  bakeCityMap(renderer, geo.flats, trees, lamps);
+  bakeCityMap(renderer, geo.flats, trees, lamps, rivers.flats);
   atmo.uniforms.uHaze!.value = 0.000012;
   photo = city; scene.add(city.group);
   $("credit").textContent = `Imagery: ${city.credits.replace(/\.$/, "")}. ${$("credit").textContent}`;
@@ -614,6 +629,6 @@ async function start() {
   every("river", 9e5, pollRiver); every("tide", 36e4, pollTide); every("alerts", 3e5, pollAlerts);
   every("bikes", 60e3, pollBikes); every("weather", 6e5, pollWeather);
 }
-start().catch((e) => { $("now").textContent = `The city could not load. ${e instanceof Error ? e.message : ""}`; });
+start().catch((e) => { opening.finish(); $("now").textContent = `The city could not load. ${e instanceof Error ? e.message : ""}`; });
 
-Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get tileMemory() { return photo?.memory; }, get prefetch() { return photo?.prefetch; }, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });
+Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, get traffic() { return traffic; }, info: renderer.info, get tileMemory() { return photo?.memory; }, get prefetch() { return photo?.prefetch; }, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });

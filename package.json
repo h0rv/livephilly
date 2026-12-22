@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "data": "python3 pipeline/fetch.py && cd pipeline && uv run --no-project --with shapely --with pyshp python build.py && uv run --no-project --with shapely --with numpy python region.py",
+    "data": "python3 pipeline/fetch.py && cd pipeline && uv run --no-project --with shapely --with pyshp python build.py && uv run --no-project --with shapely --with numpy python region.py && uv run --no-project --with shapely python rivers.py",
     "dev": "vite",
     "check": "tsc --noEmit",
     "build": "tsc --noEmit && vite build && node pipeline/export.mjs",

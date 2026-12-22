@@ -15,19 +15,23 @@ type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean;
 
 const gap = (b: Pack["bounds"], x: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
 
-const vertexShader = `attribute vec4 spot; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
-  void main(){ vP=(modelMatrix*vec4(spot.xyz,1.)).xyz; vUv=uv; vLayer=spot.w; gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`;
-const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray uTiles; uniform float uFade; uniform vec4 uSee; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
+const vertexShader = `attribute vec4 spot; uniform sampler2D uHeights; uniform vec4 uHeightAt; uniform vec2 uCenter; uniform float uRise; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
+  void main(){ vP=(modelMatrix*vec4(spot.xyz,1.)).xyz; vUv=uv; vLayer=spot.w;
+    if(uRise<2e4){ float d=distance(vP.xz,uCenter), k=clamp((uRise-d)/900.,0.,1.), g=textureLod(uHeights,(vP.xz-uHeightAt.xy)*uHeightAt.zw,0.).r; k=1.-pow(1.-k,3.); if(vP.y>g) vP.y=g+(vP.y-g)*k; }
+    gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`;
+const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray uTiles; uniform float uFade,uRise; uniform vec2 uCenter; uniform vec4 uSee; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
   uniform float uWet,uNight,uLit,uSnow,uLeaf,uFall,uTime; uniform vec3 uSunDir,uSunCol,uSkyCol,uWind; uniform vec4 uFlow; uniform sampler2D uSkyLut; uniform vec2 uSunAz;\n${HASH}\n${SKY_GLSL}\n${CITYMAP_GLSL}
       float lumOf(vec3 c){ return dot(c,vec3(.3,.59,.11)); }
       float swell(vec2 p,float t){ return vn(p*.11+t*.35)*.55+vn(p*.31-t*.5)*.3+vn(p*vec2(.9,.7)+t*.8)*.15; }
   void main(){
       float grain=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      float front=uRise-distance(vP.xz,uCenter); if(front<0.) discard;
       if(uFade<1.&&(uFade>=0.?grain>uFade:grain<=-uFade)) discard;
-      if(uSee.w>0.&&vP.y>uSee.y+3.5){ vec3 to=uSee.xyz-cameraPosition; float u=dot(vP-cameraPosition,to)/dot(to,to); if(u<.97&&length(vP-cameraPosition-to*clamp(u,0.,1.))<mix(5.,11.,grain)*uSee.w) discard; }
+      if(uSee.w>0.&&vP.y>uSee.y+3.5){ vec3 to=uSee.xyz-cameraPosition; float u=dot(vP-cameraPosition,to)/dot(to,to); if(u<.97&&length(vP-cameraPosition-to*clamp(u,0.,1.))<mix(7.8,8.2,grain)*uSee.w) discard; }
       vec3 n=normalize(cross(dFdx(vP),dFdy(vP))); vec3 eye=cameraPosition-vP; float dist=length(eye); eye/=dist; if(dot(n,eye)<0.) n=-n;
       vec3 at=vec3(vUv,vLayer), tex=texture(uTiles,at,-.3).rgb; float lum=lumOf(tex), sunny=max(dot(n,uSunDir),0.), up=above(vP), px=length(fwidth(vP));
-      vec4 city=texture2D(uMap,mapUv(vP.xz));
+      vec4 city=texture2D(uMap,mapUv(vP.xz)); float river0=riverAt(vP.xz), level=n.y; if(beyond(vP.xz)){ city.r=river0; up=mix(up,max(0.,vP.y+11.2)*.55,river0); level=max(level,step(vP.y,-8.)*step(.9,river0)); }
+      float lake=smoothstep(.4,.6,lakeAt(vP.xz)); city.r=max(city.r,lake); up=mix(up,0.,lake);
       vec3 soft=textureLod(uTiles,at,2.5).rgb; float sl=lumOf(soft)+.004;
       float green=max(smoothstep(.02,.22,(soft.g-max(soft.r,soft.b))/sl),smoothstep(-.02,.07,(soft.g-soft.r)/sl)*smoothstep(.12,.38,(soft.g-soft.b)/sl)), brown=smoothstep(.0,.25,(soft.r-soft.b)/sl)*(1.-smoothstep(.35,.62,(soft.r-soft.g)/sl))*(1.-smoothstep(.12,.30,sl));
       float woods=max(city.b,city.g)*smoothstep(1.5,4.,up)*(1.-smoothstep(24.,34.,up));
@@ -35,10 +39,11 @@ const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray u
       vec3 summer=mix(vec3(.62,1.16,.34),vec3(.80,1.22,.40),who), autumn=who<.45?vec3(1.75,.82,.30):vec3(1.55,1.02,.30), bare=vec3(1.12,.99,.80);
       vec3 crown=mix(mix(bare,summer,uLeaf),autumn,uFall*uLeaf), lawn=mix(vec3(1.14,1.0,.66),vec3(.76,1.17,.42),smoothstep(-.4,.7,uLeaf));
       tex=mix(tex,(lum*.72+.018)*mix(lawn,crown,tall),leafy*.88);
-      tex*=1.-.42*smoothstep(.32,.95,lum); tex*=1.-uWet*.38*smoothstep(-.1,.7,n.y);
+      tex*=1.-.47*smoothstep(.32,.95,lum); tex*=1.-uWet*.38*smoothstep(-.1,.7,n.y);
       tex=mix(tex,vec3(.80,.84,.90),uSnow*smoothstep(.45,.85,n.y)*.85);
       float high=smoothstep(.02,.42,uSunDir.y);
-      vec3 low=uSkyCol*(.55+.35*n.y)+uSunCol*sunny*.95+vec3(.012,.015,.026);
+      vec3 sunk=mix(uSunCol,vec3(lumOf(uSunCol)),.38), skyk=mix(uSkyCol,vec3(lumOf(uSkyCol))*vec3(.94,.99,1.10),.42);
+      vec3 low=skyk*(.55+.35*n.y)+sunk*sunny*1.05+vec3(.012,.015,.026);
       vec3 noon=vec3(1.)*mix(.72,1.,clamp(dot(uSunCol,vec3(.33))*1.4,0.,1.));
       vec3 c=tex*mix(low,noon,high); c+=uSkyCol*uWet*smoothstep(.75,.98,n.y)*(1.-smoothstep(1.,5.,up))*(.04+.5*pow(1.-max(dot(n,eye),0.),3.));
       if(uNight>.01){
@@ -48,15 +53,15 @@ const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray u
         c=mix(c,vec3(lumOf(c)),uNight*.35); c+=pow(mix(vec3(lum),tex,.75)+.004,vec3(.78))*uNight*uNight*uNight*vec3(.098,.112,.150)*(.72+.38*n.y+.16*dot(n,vec3(.55,0.,.45)));
         float glow=lamp*2.3*exp(-max(up,0.)*.13)+wide*.55*exp(-max(up,0.)*.035); glow=1.05*(1.-exp(-glow*.95));
         c+=(tex/(1.+.9*lum)+.012)*vec3(1.,.60,.29)*uNight*glow;
-        float body=lumOf(textureLod(uTiles,at,3.5).rgb)+.01, pit=clamp((body-lum)/body,0.,1.); pit*=pit;
-        float walls=1.-smoothstep(.2,.5,abs(n.y)), tower=smoothstep(25.,90.,up);
+        float body=lumOf(textureLod(uTiles,at,3.).rgb)+.01, broad=lumOf(textureLod(uTiles,at,5.).rgb)+.01, pit=smoothstep(.12,.66,(body-lum)/body)*smoothstep(.35,.8,body/broad);
+        float walls=1.-smoothstep(.2,.5,abs(n.y)), tower=smoothstep(40.,110.,up);
         float awake=smoothstep(.35,.75,vn(vP.xz*.021+4.)*.6+vn(vec2(vP.x+vP.z,vP.y*1.6)*.06)*.4);
         vec3 warm=mix(vec3(1.,.58,.28),vec3(1.,.82,.60),vn(vP.xz*.021+15.));
-        c+=warm*pit*awake*(.05+.13*tower)*mix(.4,1.,uLit)*uNight*uNight*walls*smoothstep(2.,8.,up)*(1.-leafy)*(1.-city.r);
+        c+=warm*pit*awake*(.09+.44*tower)*${compact ? ".45" : "1."}*mix(.4,1.,uLit)*uNight*uNight*walls*smoothstep(2.,8.,up)*(1.-leafy)*(1.-city.r);
         float canyon=smoothstep(0.,26.,up); c*=mix(1.,mix(.82,1.,canyon),uNight*(1.-smoothstep(0.,.25,lamp+wide))*.8);
         c*=mix(1.,.72,uNight*smoothstep(.6,.95,n.y)*smoothstep(4.,9.,up));
       }
-      float wet=smoothstep(.55,.95,city.r)*(1.-smoothstep(2.2,4.5,up))*smoothstep(.55,.85,n.y);
+      float wet=smoothstep(.55,.95,city.r)*(1.-smoothstep(2.2,4.5,up))*smoothstep(.55,.85,level);
       if(wet>.01){
         vec2 flow=mix(uFlow.zw,uFlow.xy,smoothstep(900.,1700.,vP.x)), w=vP.xz-flow*uTime*2.; float fine=1.-smoothstep(1.5,9.,px), e=.7+px;
         float h=swell(w,uTime), chop=(.5+uWind.z*.07)*mix(.10,1.,fine);
@@ -69,6 +74,7 @@ const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray u
         river+=vec3(1.,.62,.32)*shine*uNight*(.10+fr)*(.55+.9*h)*.55;
         c=mix(c,river,wet);
       }
+      c+=vec3(1.,.70,.30)*.55*exp(-front*.012);
       gl_FragColor=vec4(c,1.);
   }`;
 
@@ -192,7 +198,7 @@ export async function photoCity(renderer: WebGLRenderer) {
           const fallback = c.have[0]!;
           if (fallback !== shown) { fallback.group.visible = true; c.busy = true; swap(c, shown, fallback); }
         } else {
-          const next = shown.tier === 0 && tier > 1 && c.spec.near ? 1 : tier;
+          const next = shown.tier === 0 && tier > 1 && c.spec.near && distance > REACH[3]! ? 1 : tier;
           want.push({ c, tier: next, rank: d + behind + (next === 1 ? 100 : 350) });
         }
       }
@@ -213,14 +219,14 @@ export async function photoCity(renderer: WebGLRenderer) {
       }
     }
     want.sort((a, b) => a.rank - b.rank);
-    const pending = want.length;
+    const pending = want.length, bare = want.some((w) => w.tier === 0);
     preload?.prioritizeView(!!(destination || pending || busy));
     if (!pending && !destination) for (const c of horizon) want.push({ c, tier: 0, rank: Infinity });
     const capacity = compact ? workers.length : destination ? 4 : !pending ? 2 : first ? workers.length * 3 : workers.length * 2;
     for (const { c, tier } of want) {
       if (busy >= capacity) break;
       // Large texture packs must not occupy every slot while base tiles are missing.
-      if (tier > 0 && detailed >= (compact ? 1 : 3)) continue;
+      if (tier > 0 && detailed >= (compact ? 1 : bare ? 3 : workers.length + 1)) continue;
       const pack = c.spec[TIERS[tier]!]!;
       if (memory) {
         const bytes = tileBytes(pack, tier);
@@ -256,6 +262,15 @@ export async function photoCity(renderer: WebGLRenderer) {
     const t0 = performance.now(), budget = first ? 3 : 2; let room = first ? 24 : 12;
     while (jobs.length && performance.now() - t0 < budget) { const j = jobs[0]!; if (j.cost > room) break; room -= j.cost; jobs.shift(); j.run(); }
   }
+  function progress(center: Vector3) {
+    let ready = 0, total = 0, reach = 1e6;
+    for (const c of chunks) {
+      if (!frustum.intersectsBox(c.box) || c.errors > 1) continue;
+      total++;
+      if (c.have.length) ready++; else reach = Math.min(reach, gap(c.bounds, center.x, center.z));
+    }
+    return { ready, total, reach: total ? reach : 0 };
+  }
   const tiers = (x: number, z: number, r: number) => chunks.filter((c) => gap(c.bounds, x, z) < r).map((c) => `${c.have.at(-1)?.tier ?? "-"}/${pick(c, gap(c.bounds, x, z))}`).join(" ");
-  return { tiers, group, memory, get prefetch() { return preload?.stats; }, credits: index.credits.join(", "), look, step, see };
+  return { tiers, progress, group, memory, get prefetch() { return preload?.stats; }, credits: index.credits.join(", "), look, step, see };
 }

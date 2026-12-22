@@ -5,6 +5,8 @@ dist
 !/public/data/ground.bin
 !/public/data/trees.bin
 !/public/data/lamps.bin
+!/public/data/streets.bin
+!/public/data/rivers.bin
 /public/photo/
 .wrangler/
 __pycache__/

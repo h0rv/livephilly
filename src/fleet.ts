@@ -2,13 +2,14 @@ import * as THREE from "three";
 import { dip, lift } from "./ground";
 import { along, type Kind, type Live, type Vehicle, under, road } from "./live";
 import { U } from "./materials";
+import type { Traffic } from "./traffic";
 import { atlas, MODELS, signAtlas, signCell, type Model, type ModelName } from "./models";
 
 export const KINDS: Record<Kind, { label: string; color: string }> = {
   bus: { label: "Buses", color: "#c8323c" }, trolley: { label: "Trolleys", color: "#5a960a" }, subway: { label: "Subway and El", color: "#0b7fc2" },
   rail: { label: "Regional Rail", color: "#47709b" }, jersey: { label: "PATCO and Jersey", color: "#b5443a" }, amtrak: { label: "Amtrak", color: "#1d6fa5" }, plane: { label: "Aircraft", color: "#8b7a55" },
 };
-const CAP: Partial<Record<ModelName, number>> = { bus: 900, nova: 200, m4: 400, b4: 300, sl4: 400, sl5: 300, bike: 6000, kiosk: 400 };
+const CAP: Partial<Record<ModelName, number>> = { bus: 900, nova: 200, m4: 400, b4: 300, sl4: 400, sl5: 300, bike: 6000, kiosk: 400, sedan: 3600, suv: 3600, van: 1200 };
 const LANE: Record<Kind, number> = { bus: 2, trolley: 1.6, subway: 2, rail: 2.1, jersey: 2.1, amtrak: 2.1, plane: 0 };
 export const height = (v: Vehicle) => (v.kind === "plane" ? v.y : v.y + 0.4 + floor(v, v.s, v.x, v.z));
 const floor = (v: Vehicle, s: number, x: number, z: number) => (v.path?.h && v.kind !== "subway" && v.kind !== "jersey" ? road(v.path, s) - dip(x, z) : lift(x, z));
@@ -37,7 +38,7 @@ function material(ghost: boolean) {
         if(decal||board){ vec4 t=board?texture2D(uSigns,vA):texture2D(uAtlas,vA); if(decal&&t.a<.4) discard; diffuseColor.rgb=t.rgb; }
         float flute=0.;
         if(vM>10.5&&vM<11.5){ float f=vL.y*68.; flute=sin(f)*(1.-smoothstep(1.2,3.,fwidth(f))); diffuseColor.rgb*=1.+.2*flute; }
-        if(painted){ float lu=dot(diffuseColor.rgb,vec3(.3,.59,.11)); diffuseColor.rgb=mix(vec3(lu),diffuseColor.rgb,.94)*.66*mix(.8,1.,smoothstep(.2,1.5,vL.y)); }
+        if(painted){ float lu=dot(diffuseColor.rgb,vec3(.3,.59,.11)); diffuseColor.rgb=mix(vec3(lu),diffuseColor.rgb,.94)*mix(.42,.66,uNight)*mix(.8,1.,smoothstep(.2,1.5,vL.y)); }
         if(vM>5.5&&vM<6.5||vM>10.5&&vM<11.5) diffuseColor.rgb*=.62*mix(.82,1.,smoothstep(.4,2.,vL.y));`)
       .replace("#include <emissivemap_fragment>", `
         vec3 nw=normalize(vWN+vec3(0.,1e-5,0.)); if(!gl_FrontFacing) nw=-nw; vec3 vd=normalize(cameraPosition-vWP), rf=reflect(-vd,nw); float fr=pow(1.-clamp(dot(vd,nw),0.,1.),3.), gl=pow(max(dot(rf,uSunDir),0.),60.);
@@ -83,8 +84,8 @@ export class Fleet {
   constructor(scene: THREE.Scene) {
     const quad = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     const flat = (frag: string, add: boolean) => new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -9, polygonOffsetUnits: -9, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending, uniforms: { uNight: U.uNight }, vertexShader: "varying vec2 vP; void main(){ vP=uv*2.-1.; gl_Position=projectionMatrix*viewMatrix*instanceMatrix*vec4(position,1.); }", fragmentShader: `varying vec2 vP; uniform float uNight; void main(){ ${frag} }` });
-    this.shade = this.batch(quad, flat("vec2 q=max(abs(vP)-vec2(.55,.8),0.)/vec2(.45,.2); gl_FragColor=vec4(0.,0.,0.,.5*(1.-smoothstep(0.,1.,length(q))));", false), 900, 4);
-    this.beams = this.batch(quad, flat("float t=clamp(vP.y*.5+.5,0.,1.); float a=smoothstep(0.,.3,t)*pow(1.-t,1.5)*1.6*(1.-smoothstep(.25+.6*t,.4+.6*t,abs(vP.x))); gl_FragColor=vec4(vec3(1.,.9,.7)*a*.28*uNight,1.);", true), 900, 6);
+    this.shade = this.batch(quad, flat("vec2 q=max(abs(vP)-vec2(.55,.8),0.)/vec2(.45,.2); gl_FragColor=vec4(0.,0.,0.,.5*(1.-smoothstep(0.,1.,length(q))));", false), 2400, 4);
+    this.beams = this.batch(quad, flat("float t=clamp(vP.y*.5+.5,0.,1.); float a=smoothstep(0.,.3,t)*pow(1.-t,1.5)*1.6*(1.-smoothstep(.25+.6*t,.4+.6*t,abs(vP.x))); gl_FragColor=vec4(vec3(1.,.9,.7)*a*.28*uNight,1.);", true), 2400, 6);
     scene.add(this.group);
   }
 
@@ -106,7 +107,7 @@ export class Fleet {
   }
   private push(b: Batch, m: THREE.Matrix4, c: THREE.Color, sig = 0) { if (b.n >= b.cap) return; b.mesh.setMatrixAt(b.n, m); b.sig.setX(b.n, sig); b.tint.setXYZ(b.n++, c.r, c.g, c.b); }
 
-  draw(live: Live, camera: THREE.Camera, follow: string | null, on: ReadonlyMap<string, boolean>, time: number) {
+  draw(live: Live, camera: THREE.Camera, follow: string | null, on: ReadonlyMap<string, boolean>, time: number, traffic?: Traffic | null) {
     uTime.value = time;
     const all = [...this.batches.values(), this.shade, this.beams], night = U.uNight.value > 0.1;
     for (const b of all) b.n = 0;
@@ -143,6 +144,16 @@ export class Fleet {
         }
         o += m.len + m.gap;
       }
+    }
+    if (traffic && on.get("cars")) for (const c of traffic.cars) {
+      const d = camera.position.distanceTo(P.set(c.x, c.y, c.z));
+      if (d > (night ? 1500 : 3200) || c.show <= 0) continue;
+      const k = c.show * THREE.MathUtils.clamp(d / 750, 1, 2), near = d < 130;
+      Q.setFromAxisAngle(UP, -c.heading); C.set(c.paint);
+      M.compose(P.set(c.x, c.y + 0.35, c.z), Q, S.setScalar(k)); this.put(c.model, near, false, M, C);
+      if (d > 420) continue;
+      M.compose(P.set(c.x, c.y + 0.4, c.z), Q, S.set(2.7 * k, 1, (c.len + 0.9) * k)); this.push(this.shade, M, C);
+      if (night) { const f = (c.len / 2 + 6) * k; M.compose(P.set(c.x + Math.sin(c.heading) * f, c.y + 0.45, c.z - Math.cos(c.heading) * f), Q, S.set(6 * k, 1, 12 * k)); this.push(this.beams, M, C); }
     }
     if (on.get("bikes")) for (const t of this.stations) {
       const d = camera.position.distanceTo(P.set(t.x, 0, t.z)), k = THREE.MathUtils.clamp(d / 620, 1, 4.5), near = d < 170;

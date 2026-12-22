@@ -40,6 +40,10 @@ Open `?tv=30th` on a TV or spare tablet for a live departures board over the sta
 
 Clicking a building looks up its footprint and property record in the City of Philadelphia's open data. The year and use appear only when the recorded floor count fits the measured height.
 
+## Street traffic
+
+Cars are simulated, and the Layers panel says so. They follow the city's street centerlines, one-way directions and signalized intersections, and queue behind the live buses. Signal timing and traffic volume are invented. Run `node pipeline/roads.mjs` to rebuild `public/data/streets.bin` from the saved 3D city.
+
 ## Sources
 
 The viewer displays the imagery credits from the saved index. Google Earth and Vexcel Imaging US, Inc. supplied the current imagery. Parks, trees and street lights use City of Philadelphia data. The water mask uses the US Census Bureau's 2024 TIGER/Line area water files for Philadelphia and Camden counties.

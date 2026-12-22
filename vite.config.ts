@@ -23,10 +23,11 @@ const cityAssets: Plugin = {
   generateBundle() {
     for (const fileName of [
       "data/routes.json", "data/subway.json", "data/region.json",
-      "data/ground.bin", "data/trees.bin", "data/lamps.bin",
+      "data/ground.bin", "data/trees.bin", "data/lamps.bin", "data/streets.bin", "data/rivers.bin",
     ]) {
       this.emitFile({ type: "asset", fileName, source: readFileSync(`public/${fileName}`) });
     }
+    this.emitFile({ type: "asset", fileName: "share.jpg", source: readFileSync("src/share.jpg") });
   },
 };
 export default defineConfig({

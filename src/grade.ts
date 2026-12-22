@@ -9,7 +9,7 @@ export const gradePass = () => new ShaderPass({
       gl_FragColor=texture2D(tDiffuse,vUv);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
-      vec4 here=gl_FragColor; vec3 c=mix(vec3(dot(here.rgb,vec3(.3,.59,.11))),here.rgb,1.02); c=mix(c,c*c*(3.-2.*c),.16);
+      vec4 here=gl_FragColor; vec3 c=mix(vec3(dot(here.rgb,vec3(.3,.59,.11))),here.rgb,1.0); c=mix(c,c*c*(3.-2.*c),.32);
       c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;
       gl_FragColor=vec4(clamp(c,0.,1.),here.a); }`,
 });

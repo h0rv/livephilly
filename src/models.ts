@@ -1078,7 +1078,57 @@ function kiosk(): Model {
   return { len: 0.8, bogie: 0, gap: 0, near: k.geometry(), far: k.geometry() };
 }
 
+type Auto = { len: number; w: number; nose: number; belt: number; roof: number; tail: number; glass: [number, number, number, number]; box?: number; r: number; axles: [number, number] };
+function auto(a: Auto): Model {
+  const make = (near: boolean) => {
+    const k = new Kit(), L = a.len, w = a.w / 2, y0 = 0.24, P: Ink = ["#ffffff", LIVERY], z = (v: number) => v - L / 2;
+    const [g0, g1, g2, g3] = a.glass, top = (v: number) => v < g0 ? a.nose + (a.belt - a.nose) * Math.min(1, v / g0) ** 0.6 : v > g3 ? a.belt + (a.tail - a.belt) * ((v - g3) / (L - g3)) : a.belt;
+    const inset = (v: number) => { const e = Math.min(v, L - v); return e > 0.7 ? 0 : 0.2 * (1 - e / 0.7) ** 2; };
+    const cuts = near ? uniq([0, 0.12, 0.35, 0.7, g0 * 0.6, g0, (g0 + g3) / 2, g3, L - 0.7, L - 0.35, L - 0.12, L], 0, L) : uniq([0, g0, g3, L], 0, L);
+    const ring = (v: number, s: number): V3[] => { const h = top(v), q = w - inset(v), end = v < 0.05 || v > L - 0.05 ? 0.08 : 0; return [[s * q * 0.94, y0, z(v)], [s * q, y0 + 0.2, z(v)], [s * q, h - 0.24 - end, z(v)], [s * (q - 0.05), h - 0.08 - end, z(v)], [s * (q - 0.2), h - end, z(v)], [0, h + 0.03 - end, z(v)]]; };
+    const rows = near ? [0, 1, 2, 3, 4, 5] : [0, 2, 5];
+    for (const s of [-1, 1]) {
+      for (let i = 0; i + 1 < cuts.length; i++) { const A = ring(cuts[i]!, s), B = ring(cuts[i + 1]!, s); for (let j = 0; j + 1 < rows.length; j++) { const p0 = rows[j]!, p1 = rows[j + 1]!; k.facing([A[p0]!, B[p0]!, B[p1]!, A[p1]!], [p1 > 3 ? s * 0.3 : s, p1 > 3 ? 1 : 0, 0], p0 === 0 && near ? TRIM : P); } }
+      for (const v of [0, L]) { const A = ring(v, s); for (let j = 0; j + 1 < rows.length; j++) { const lo = A[rows[j]!]!, hi = A[rows[j + 1]!]!; k.facing([[0, lo[1], lo[2]], lo, hi, [0, hi[1], hi[2]]], [0, 0, v ? 1 : -1], p0dark(j, near)); } }
+    }
+    function p0dark(j: number, n: boolean): Ink { return n && j === 0 ? TRIM : P; }
+    const wb = w - 0.1, wt = w - (a.box ? 0.12 : 0.27), yb = a.belt - 0.02, yt = a.roof;
+    const b0 = z(g0), b1 = z(g1), b2 = z(g2), b3 = z(g3);
+    k.facing([[-wb, yb, b0], [wb, yb, b0], [wt, yt, b1], [-wt, yt, b1]], [0, 1, -1], GLS);
+    k.facing([[-wb, yb, b3], [wb, yb, b3], [wt, yt, b2], [-wt, yt, b2]], [0, 0.6, 1], a.box ? P : GLS);
+    for (const s of [-1, 1]) {
+      k.facing([[s * wb, yb, b0], [s * wb, yb, b3], [s * wt, yt, b2], [s * wt, yt, b1]], [s, 0.3, 0], a.box ? P : GLS);
+      const lean = (v: number, t: number, o = 0.012): V3 => { const za = b0 + (b3 - b0) * v, zc = b1 + (b2 - b1) * v; return [s * (wb + (wt - wb) * t + o), yb + (yt - yb) * t, za + (zc - za) * t]; };
+      const strip = (v0: number, v1: number, t0: number, t1: number, ink: Ink) => k.facing([lean(v0, t0), lean(v1, t0), lean(v1, t1), lean(v0, t1)], [s, 0.3, 0], ink);
+      if (a.box) strip(0.03, 0.3, 0.12, 0.62, GLS);
+      else if (near) { strip(0, 0.035, 0, 1, P); strip(0.965, 1, 0, 1, P); strip(0, 1, 0.9, 1, P); strip(0.47, 0.51, 0, 1, BLACK); strip(0.8, 0.83, 0, 1, BLACK); }
+    }
+    k.facing([[-wt, yt, b1], [wt, yt, b1], [wt * 0.9, yt + 0.05, (b1 + b2) / 2], [-wt * 0.9, yt + 0.05, (b1 + b2) / 2]], [0, 1, 0], P);
+    k.facing([[-wt * 0.9, yt + 0.05, (b1 + b2) / 2], [wt * 0.9, yt + 0.05, (b1 + b2) / 2], [wt, yt, b2], [-wt, yt, b2]], [0, 1, 0], P);
+    for (const s of [-1, 1]) {
+      const x0 = s * (w - 0.24), x1 = s * (w - 0.62), hy = a.nose - 0.26, ty = a.tail - 0.3;
+      k.facing([[x0, hy, z(-0.015)], [x1, hy, z(-0.015)], [x1, hy + 0.13, z(-0.015)], [x0, hy + 0.15, z(-0.015)]], [0, 0, -1], HEADL);
+      k.facing([[x0, ty, z(L + 0.015)], [x1, ty, z(L + 0.015)], [x1, ty + 0.13, z(L + 0.015)], [x0, ty + 0.16, z(L + 0.015)]], [0, 0, 1], TAILL);
+      for (const ax of a.axles) {
+        if (near) {
+          const n = 12, R = a.r + 0.07, x = s * (w + 0.006);
+          for (let i = 0; i < n; i++) { const t0 = (i / n) * Math.PI, t1 = ((i + 1) / n) * Math.PI; k.facing([[x, a.r, z(ax)], [x, a.r + Math.sin(t0) * R, z(ax) + Math.cos(t0) * R], [x, a.r + Math.sin(t1) * R, z(ax) + Math.cos(t1) * R], [x, a.r, z(ax)]], [s, 0, 0], BLACK); }
+          k.wheel(s * (w - 0.09), a.r, z(ax), a.r, 0.22, s, SILVER_HUB, 14);
+        } else k.wheel(s * (w - 0.1), a.r, z(ax), a.r, 0.24, s, GREY, 6);
+      }
+      if (near) k.box(Math.min(s * w, s * (w + 0.17)), Math.max(s * w, s * (w + 0.17)), a.belt - 0.02, a.belt + 0.13, b0 + 0.42, b0 + 0.54, BLACK);
+    }
+    if (near) { k.facing([[-w * 0.5, 0.36, z(-0.012)], [w * 0.5, 0.36, z(-0.012)], [w * 0.44, a.nose - 0.17, z(-0.012)], [-w * 0.44, a.nose - 0.17, z(-0.012)]], [0, 0, -1], BLACK); k.facing([[-0.16, 0.48, z(L + 0.012)], [0.16, 0.48, z(L + 0.012)], [0.16, 0.61, z(L + 0.012)], [-0.16, 0.61, z(L + 0.012)]], [0, 0, 1], WHITE); }
+    return k.geometry();
+  };
+  return { len: a.len, bogie: a.len * 0.3, gap: 0, near: make(true), far: make(false) };
+}
+const sedan = () => auto({ len: 4.7, w: 1.84, nose: 0.76, belt: 0.95, roof: 1.42, tail: 0.98, glass: [1.32, 2.05, 3.3, 4.1], r: 0.33, axles: [0.92, 3.72] });
+const suv = () => auto({ len: 4.75, w: 1.9, nose: 0.92, belt: 1.08, roof: 1.68, tail: 1.05, glass: [1.2, 1.85, 4.0, 4.55], r: 0.37, axles: [0.92, 3.72] });
+const van = () => auto({ len: 6.2, w: 2.02, nose: 1.0, belt: 1.25, roof: 2.6, tail: 1.25, glass: [0.72, 1.6, 6.1, 6.17], box: 1, r: 0.37, axles: [1.0, 4.9] });
+
 export const MODELS = {
+  sedan, suv, van,
   bike, kiosk,
   bus: () => bus40(false), nova: () => bus40(true), articA: articFront, articB: articRear, kcar: () => kcar(false), kcar2: () => kcar(true), pcc, m4, b4, n5,
   sl5: silverliner5, sl4: silverliner4, acsSepta: () => acs64(false), acsAmtrak: () => acs64(true), coach: () => coach("septa"), amfleet: () => coach("amfleet"), acelaPower: () => acela(true), acelaCoach: () => acela(false),
