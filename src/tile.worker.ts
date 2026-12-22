@@ -1,0 +1,44 @@
+type Span = [offset: number, count: number];
+export type Pack = { file: string; bounds: [number, number, number, number]; bytes: number; records: { pos: Span; uv: Span; index: Span; image: Span }[] };
+export type TilePart = { w: number; h: number; images: Uint8Array[]; position: Int16Array; uv: Uint16Array; index: Uint32Array };
+export type Tile = { id: number; parts: TilePart[]; origin: [number, number, number]; scale: number; radius: number; center: [number, number, number]; error?: string };
+
+const STACK = 8;
+const sheet = new OffscreenCanvas(512, 512), pen = sheet.getContext("2d", { willReadFrequently: true })!;
+function pixels(m: ImageBitmap) {
+  if (sheet.width < m.width || sheet.height < m.height) { sheet.width = Math.max(sheet.width, m.width); sheet.height = Math.max(sheet.height, m.height); }
+  pen.drawImage(m, 0, 0);
+  const d = pen.getImageData(0, 0, m.width, m.height).data; m.close();
+  return new Uint8Array(d.buffer);
+}
+self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; file?: File }>) => {
+  const { id, pack } = e.data;
+  try {
+    const r = e.data.file ? new Response(e.data.file) : await fetch(`/photo/city/${pack.file}`);
+    if (!r.ok) throw new Error(`tile ${r.status}`);
+    const data = await r.arrayBuffer(), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const s of pack.records) { const p = new Float32Array(data, ...s.pos); for (let i = 0; i < p.length; i++) { const k = i % 3; if (p[i]! < lo[k]!) lo[k] = p[i]!; if (p[i]! > hi[k]!) hi[k] = p[i]!; } }
+    const origin = lo.map((v, k) => (v + hi[k]!) / 2) as Tile["origin"], scale = Math.max(...lo.map((v, k) => hi[k]! - v)) / 65000;
+    const images = await Promise.all(pack.records.map((s) => createImageBitmap(new Blob([new Uint8Array(data, ...s.image)], { type: "image/jpeg" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+    const groups = new Map<string, number[]>();
+    images.forEach((m, i) => { const k = `${m.width},${m.height}`; groups.set(k, [...(groups.get(k) ?? []), i]); });
+    const stacks = [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / STACK) }, (_, i) => g.slice(i * STACK, (i + 1) * STACK)));
+    const parts = stacks.map((list): TilePart => {
+      const vs = list.reduce((n, i) => n + pack.records[i]!.pos[1] / 3, 0), is = list.reduce((n, i) => n + pack.records[i]!.index[1], 0);
+      const w = images[list[0]!]!.width, h = images[list[0]!]!.height, position = new Int16Array(vs * 4), uv = new Uint16Array(vs * 2), index = new Uint32Array(is);
+      let v = 0, at = 0;
+      list.forEach((i, layer) => {
+        const s = pack.records[i]!, p = new Float32Array(data, ...s.pos), t = new Float32Array(data, ...s.uv), ix = new Uint32Array(data, ...s.index), n = p.length / 3;
+        for (let j = 0; j < n; j++) {
+          for (let k = 0; k < 3; k++) position[4 * (v + j) + k] = Math.round((p[3 * j + k]! - origin[k]!) / scale);
+          position[4 * (v + j) + 3] = layer; uv[2 * (v + j)] = t[2 * j]! * 65535; uv[2 * (v + j) + 1] = t[2 * j + 1]! * 65535;
+        }
+        for (let j = 0; j < ix.length; j++) index[at + j] = ix[j]! + v;
+        v += n; at += ix.length;
+      });
+      return { w, h, images: list.map((i) => pixels(images[i]!)), position, uv, index };
+    });
+    const out: Tile = { id, parts, origin, scale, center: origin, radius: Math.hypot(...lo.map((x, k) => hi[k]! - x)) / 2 };
+    self.postMessage(out, { transfer: parts.flatMap((p) => [p.position.buffer, p.uv.buffer, p.index.buffer, ...p.images.map((m) => m.buffer)]) });
+  } catch (err) { self.postMessage({ id, parts: [], error: String(err) }); }
+};

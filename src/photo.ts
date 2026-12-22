@@ -1,0 +1,163 @@
+import { BufferAttribute, BufferGeometry, ExternalTexture, Group, Mesh, ShaderMaterial, Sphere, Vector3, Vector4, type WebGLRenderer } from "three";
+import { CITYMAP_GLSL } from "./citymap";
+import { SKY_GLSL } from "./sky";
+import { HASH, U } from "./materials";
+import type { Pack, Tile } from "./tile.worker";
+
+const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190], BUSY = 4;
+type Spec = { key: string } & { [K in (typeof TIERS)[number]]?: Pack | null };
+type Index = { ground: number; credits: string[]; chunks: Spec[] };
+type Shown = { tier: number; group: Group; fade: { value: number }; free(): void };
+type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean };
+
+const gap = (b: Pack["bounds"], x: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
+
+const vertexShader = `attribute vec4 spot; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
+  void main(){ vP=(modelMatrix*vec4(spot.xyz,1.)).xyz; vUv=uv; vLayer=spot.w; gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`;
+const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray uTiles; uniform float uFade; uniform vec4 uSee; varying vec3 vP; varying vec2 vUv; flat varying float vLayer;
+  uniform float uWet,uNight,uLit,uSnow,uLeaf,uFall,uTime; uniform vec3 uSunDir,uSunCol,uSkyCol,uWind; uniform vec4 uFlow; uniform sampler2D uSkyLut; uniform vec2 uSunAz;\n${HASH}\n${SKY_GLSL}\n${CITYMAP_GLSL}
+      float lumOf(vec3 c){ return dot(c,vec3(.3,.59,.11)); }
+      float swell(vec2 p,float t){ return vn(p*.11+t*.35)*.55+vn(p*.31-t*.5)*.3+vn(p*vec2(.9,.7)+t*.8)*.15; }
+  void main(){
+      float grain=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      if(uFade<1.&&(uFade>=0.?grain>uFade:grain<=-uFade)) discard;
+      if(uSee.w>0.&&vP.y>uSee.y+3.5){ vec3 to=uSee.xyz-cameraPosition; float u=dot(vP-cameraPosition,to)/dot(to,to); if(u<.97&&length(vP-cameraPosition-to*clamp(u,0.,1.))<mix(5.,11.,grain)*uSee.w) discard; }
+      vec3 n=normalize(cross(dFdx(vP),dFdy(vP))); vec3 eye=cameraPosition-vP; float dist=length(eye); eye/=dist; if(dot(n,eye)<0.) n=-n;
+      vec3 at=vec3(vUv,vLayer), tex=texture(uTiles,at).rgb; float lum=lumOf(tex), sunny=max(dot(n,uSunDir),0.), up=above(vP), px=length(fwidth(vP));
+      vec4 city=texture2D(uMap,mapUv(vP.xz));
+      vec3 soft=textureLod(uTiles,at,2.5).rgb; float sl=lumOf(soft)+.004;
+      float green=max(smoothstep(.02,.22,(soft.g-max(soft.r,soft.b))/sl),smoothstep(-.02,.07,(soft.g-soft.r)/sl)*smoothstep(.12,.38,(soft.g-soft.b)/sl)), brown=smoothstep(.0,.25,(soft.r-soft.b)/sl)*(1.-smoothstep(.35,.62,(soft.r-soft.g)/sl))*(1.-smoothstep(.12,.30,sl));
+      float woods=max(city.b,city.g)*smoothstep(1.5,4.,up)*(1.-smoothstep(24.,34.,up));
+      float leafy=clamp(green*mix(.75,1.,woods)+brown*woods,0.,1.)*(1.-city.r), tall=smoothstep(1.5,4.,up), who=vn(vP.xz*.07);
+      vec3 summer=mix(vec3(.62,1.16,.34),vec3(.80,1.22,.40),who), autumn=who<.45?vec3(1.75,.82,.30):vec3(1.55,1.02,.30), bare=vec3(1.12,.99,.80);
+      vec3 crown=mix(mix(bare,summer,uLeaf),autumn,uFall*uLeaf), lawn=mix(vec3(1.14,1.0,.66),vec3(.76,1.17,.42),smoothstep(-.4,.7,uLeaf));
+      tex=mix(tex,(lum*.72+.018)*mix(lawn,crown,tall),leafy*.88);
+      tex*=1.-.42*smoothstep(.32,.95,lum); tex*=1.-uWet*.38*smoothstep(-.1,.7,n.y);
+      tex=mix(tex,vec3(.80,.84,.90),uSnow*smoothstep(.45,.85,n.y)*.85);
+      float high=smoothstep(.02,.42,uSunDir.y);
+      vec3 low=uSkyCol*(.55+.35*n.y)+uSunCol*sunny*.95+vec3(.012,.015,.026);
+      vec3 noon=vec3(1.)*mix(.72,1.,clamp(dot(uSunCol,vec3(.33))*1.4,0.,1.));
+      vec3 c=tex*mix(low,noon,high); c+=uSkyCol*uWet*smoothstep(.75,.98,n.y)*(1.-smoothstep(1.,5.,up))*(.04+.5*pow(1.-max(dot(n,eye),0.),3.));
+      if(uNight>.01){
+        float lamp=city.a, wide=textureLod(uMap,mapUv(vP.xz),3.).a, east=smoothstep(2500.,2700.,vP.x);
+        lamp=max(lamp,east*.28*vn(vP.xz*.03)); wide=max(wide,east*.2);
+        float wall=1.-smoothstep(.25,.6,abs(n.y));
+        c=mix(c,vec3(lumOf(c)),uNight*.35); c+=pow(mix(vec3(lum),tex,.75)+.004,vec3(.78))*uNight*uNight*uNight*vec3(.098,.112,.150)*(.72+.38*n.y+.16*dot(n,vec3(.55,0.,.45)));
+        float glow=lamp*2.3*exp(-max(up,0.)*.13)+wide*.55*exp(-max(up,0.)*.035); glow=1.05*(1.-exp(-glow*.95));
+        c+=(tex/(1.+.9*lum)+.012)*vec3(1.,.60,.29)*uNight*glow;
+        float body=lumOf(textureLod(uTiles,at,3.5).rgb)+.01, pit=clamp((body-lum)/body,0.,1.); pit*=pit;
+        float walls=1.-smoothstep(.2,.5,abs(n.y)), tower=smoothstep(25.,90.,up);
+        float awake=smoothstep(.35,.75,vn(vP.xz*.021+4.)*.6+vn(vec2(vP.x+vP.z,vP.y*1.6)*.06)*.4);
+        vec3 warm=mix(vec3(1.,.58,.28),vec3(1.,.82,.60),vn(vP.xz*.021+15.));
+        c+=warm*pit*awake*(.05+.13*tower)*mix(.4,1.,uLit)*uNight*uNight*walls*smoothstep(2.,8.,up)*(1.-leafy)*(1.-city.r);
+        float canyon=smoothstep(0.,26.,up); c*=mix(1.,mix(.82,1.,canyon),uNight*(1.-smoothstep(0.,.25,lamp+wide))*.8);
+        c*=mix(1.,.72,uNight*smoothstep(.6,.95,n.y)*smoothstep(4.,9.,up));
+      }
+      float wet=smoothstep(.55,.95,city.r)*(1.-smoothstep(2.2,4.5,up))*smoothstep(.55,.85,n.y);
+      if(wet>.01){
+        vec2 flow=mix(uFlow.zw,uFlow.xy,smoothstep(900.,1700.,vP.x)), w=vP.xz-flow*uTime*2.; float fine=1.-smoothstep(1.5,9.,px), e=.7+px;
+        float h=swell(w,uTime), chop=(.5+uWind.z*.07)*mix(.10,1.,fine);
+        vec3 wn=normalize(vec3((h-swell(w+vec2(e,0.),uTime))/e*chop,1.,(h-swell(w+vec2(0.,e),uTime))/e*chop));
+        float fr=.10+.78*pow(1.-max(dot(wn,eye),0.),4.), calm=vn(w*vec2(.004,.0016)); vec3 lit=mix(low,noon,high);
+        vec3 river=mix(vec3(.066,.092,.082),vec3(.052,.086,.096),smoothstep(900.,1700.,vP.x))*(.85+.3*calm)*lit;
+        vec3 up2=reflect(-eye,wn); up2.y=abs(up2.y)+.02; river=mix(river,mix(skyColor(uSkyLut,uSunAz,normalize(up2)),uSkyCol,.25)*(.85+.3*h),clamp(fr*(.8+.35*calm),0.,1.));
+        river+=uSunCol*pow(max(dot(reflect(-eye,wn),uSunDir),0.),mix(40.,220.,fine))*.9;
+        vec2 toward=normalize(-eye.xz+1e-4); float shine=0.; for(int k=1;k<5;k++) shine+=textureLod(uMap,mapUv(vP.xz+toward*float(k*k)*16.+wn.xz*40.),3.+float(k)*.4).a/float(k+1);
+        river+=vec3(1.,.62,.32)*shine*uNight*(.10+fr)*(.55+.9*h)*.55;
+        c=mix(c,river,wet);
+      }
+      gl_FragColor=vec4(c,1.);
+  }`;
+
+export async function photoCity(renderer: WebGLRenderer, files?: Map<string, File>) {
+  const head = files ? new Response(files.get("city.json"), { headers: { "Content-Type": "application/json" } }) : await fetch("/photo/city.json");
+  if (!head.ok || !head.headers.get("content-type")?.includes("json")) return null;
+  const index = (await head.json()) as Index, group = new Group(), gl = renderer.getContext() as WebGL2RenderingContext;
+  if (files) {
+    for (const chunk of index.chunks) for (const tier of TIERS) {
+      const pack = chunk[tier];
+      if (pack && files.get(`city/${pack.file}`)?.size !== pack.bytes) throw new Error(`Missing or incomplete tile: ${pack.file}`);
+    }
+  }
+  const chunks: Chunk[] = index.chunks.filter((spec) => spec.far ?? spec.near).map((spec) => ({ spec, bounds: (spec.near ?? spec.far)!.bounds, have: [], busy: false }));
+  const workers = Array.from({ length: Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
+  const waiting = new Map<number, (t: Tile) => void>(), jobs: { run(): void; cost: number }[] = [];
+  for (const w of workers) w.onmessage = (e: MessageEvent<Tile>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
+  let next = 0, busy = 0, first = true;
+  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack, file: files?.get(`city/${pack.file}`) }); });
+  const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
+  const see = new Vector4();
+  const store = [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4], [gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE], [gl.UNPACK_ROW_LENGTH, 0]] as const;
+  const state = renderer.state as unknown as { pixelStorei(name: number, value: number | boolean): void };
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+
+  async function build(pack: Pack, tier: number): Promise<Shown> {
+    const tile = await read(pack);
+    if (tile.error) throw new Error(tile.error);
+    const g = new Group(), fade = { value: 0 }, textures: WebGLTexture[] = [], meshes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
+    for (const p of tile.parts) {
+      const t = gl.createTexture()!, T = gl.TEXTURE_2D_ARRAY, bind = () => { renderer.state.activeTexture(gl.TEXTURE0); renderer.state.bindTexture(T, t); };
+      textures.push(t);
+      void job(() => {
+        bind(); gl.texStorage3D(T, Math.floor(Math.log2(Math.max(p.w, p.h))) + 1, gl.SRGB8_ALPHA8, p.w, p.h, p.images.length);
+        gl.texParameteri(T, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(T, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); gl.texParameteri(T, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(T, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        if (aniso) gl.texParameterf(T, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+      });
+      for (const [layer, image] of p.images.entries()) void job(() => {
+        bind(); store.forEach(([k, v]) => state.pixelStorei(k, v));
+        gl.texSubImage3D(T, 0, 0, 0, layer, p.w, p.h, 1, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      }, layer ? 0 : 2);
+      await job(() => { bind(); gl.generateMipmap(T); }, 1);
+      const b = new BufferGeometry();
+      b.setAttribute("spot", new BufferAttribute(p.position, 4)); b.setAttribute("uv", new BufferAttribute(p.uv, 2, true)); b.setIndex(new BufferAttribute(p.index, 1));
+      b.boundingSphere = new Sphere(new Vector3(), tile.radius / tile.scale);
+      for (const a of [b.getAttribute("spot"), b.getAttribute("uv"), b.index!] as BufferAttribute[]) a.onUpload(function (this: BufferAttribute) { this.array = new Int16Array(0); });
+      const m = new Mesh(b, new ShaderMaterial({ uniforms: { ...U, uTiles: { value: new ExternalTexture(t) }, uFade: fade, uSee: { value: see } }, vertexShader, fragmentShader }));
+      m.position.set(tile.origin[0], tile.origin[1] - index.ground, tile.origin[2]); m.scale.setScalar(tile.scale); m.updateMatrix(); m.matrixAutoUpdate = false;
+      meshes.push(m); await job(() => { if (!g.parent) group.add(g); g.add(m); }, 1);
+    }
+    return { tier, group: g, fade, free() { g.removeFromParent(); for (const m of meshes) { m.geometry.dispose(); m.material.dispose(); } for (const t of textures) gl.deleteTexture(t); } };
+  }
+
+  function pick(c: Chunk, d: number) {
+    const now = c.have.at(-1)?.tier ?? -1;
+    let want = 0;
+    for (let i = 1; i < TIERS.length; i++) if (c.spec[TIERS[i]!] && (d < REACH[i]! * (now >= i ? 1.3 : 1) || (!want && !c.spec.far))) want = i;
+    return want;
+  }
+  function look(eye: { x: number; y: number; z: number }, at?: { x: number; z: number } | null, ahead?: { x: number; z: number }) {
+    const want: { c: Chunk; tier: number; rank: number }[] = [];
+    for (const c of chunks) {
+      if (c.busy) continue;
+      const d = Math.min(Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40)), at ? gap(c.bounds, at.x, at.z) + 120 : Infinity), tier = pick(c, d), base = c.spec.far ? 0 : tier;
+      const mx = (c.bounds[0] + c.bounds[2]) / 2 - eye.x, mz = (c.bounds[1] + c.bounds[3]) / 2 - eye.z;
+      const behind = ahead && gap(c.bounds, eye.x, eye.z) > 0 && mx * ahead.x + mz * ahead.z < 0.35 * Math.hypot(mx, mz) ? 600 : 0;
+      if (!c.have.length) want.push({ c, tier: base, rank: d + behind });
+      else if (c.have.at(-1)!.tier !== tier) { if (tier === 0) { const [a, b] = [c.have[0]!, c.have.at(-1)!]; if (a !== b) { a.group.visible = true; c.busy = true; swap(c, b, a); } } else want.push(c.have.at(-1)!.tier === 0 && tier > 1 && c.spec.near ? { c, tier: 1, rank: d + behind + 100 } : { c, tier, rank: d + behind + 350 }); }
+    }
+    want.sort((a, b) => a.rank - b.rank);
+    for (const { c, tier } of want.slice(0, Math.max(0, (first ? 18 : BUSY) - busy))) {
+      c.busy = true; busy++;
+      void build(c.spec[TIERS[tier]!]!, tier).then((s) => {
+        const old = c.have.at(-1); c.have.push(s);
+        if (old) swap(c, old, s); else { s.fade.value = 1; c.busy = false; }
+      }).catch((e: unknown) => { console.warn("photo", e); c.busy = false; }).finally(() => { busy--; });
+    }
+    if (first && !want.length && !busy) first = false;
+    return want.length + busy;
+  }
+  const fades = new Set<{ c: Chunk; from: Shown; to: Shown; u: number }>();
+  const swap = (c: Chunk, from: Shown, to: Shown) => { fades.add({ c, from, to, u: 0 }); };
+  function step(dt: number) {
+    for (const f of fades) {
+      f.u = Math.min(1, f.u + dt / 0.7); f.to.fade.value = f.u; f.from.fade.value = f.u >= 1 ? 1 : -f.u - 1e-4;
+      if (f.u < 1) continue;
+      fades.delete(f); f.c.busy = false;
+      if (f.from.tier === 0) f.from.group.visible = false; else { f.from.free(); f.c.have = f.c.have.filter((h) => h !== f.from); }
+    }
+    const t0 = performance.now(), budget = first ? 7 : 3; let room = first ? 1e3 : 3;
+    while (jobs.length && performance.now() - t0 < budget) { const j = jobs[0]!; if (j.cost > room) break; room -= j.cost; jobs.shift(); j.run(); }
+  }
+  const tiers = (x: number, z: number, r: number) => chunks.filter((c) => gap(c.bounds, x, z) < r).map((c) => `${c.have.at(-1)?.tier ?? "-"}/${pick(c, gap(c.bounds, x, z))}`).join(" ");
+  return { tiers, group, credits: index.credits.join(", "), look, step, see };
+}

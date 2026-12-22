@@ -1,0 +1,11 @@
+node_modules
+dist
+/data/
+/public/data/*.bin
+!/public/data/terrain.bin
+!/public/data/roads.bin
+/public/photo/
+.wrangler/
+__pycache__/
+.DS_Store
+.env*
