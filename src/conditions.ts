@@ -30,5 +30,5 @@ export async function pollTide() {
 
 export async function pollAlerts() {
   const d = await json<{ features: { properties: { headline: string | null; event: string } }[] }>("https://api.weather.gov/alerts/active?point=39.9526,-75.1652");
-  conditions.alerts = d.features.map((f) => f.properties.headline ?? f.properties.event);
+  conditions.alerts = d.features.map((f) => { const p = f.properties, until = / until (\w+ \d+) at (\d+):(\d+) ?([AP]M)/.exec(p.headline ?? ""); return until ? `${p.event} until ${until[1]}, ${until[2]}${until[3] === "00" ? "" : `:${until[3]}`} ${until[4]}` : p.event; });
 }

@@ -15,10 +15,11 @@
 <header id="head"><h1>Live Philly</h1><p id="now" aria-live="polite">Loading the city</p><p id="live"></p><p id="alert"></p></header>
 <section id="card" hidden></section>
 <section id="tonight" aria-label="On today" hidden></section>
-<div id="dock"><button id="surprise" hidden>Ride a bus</button><button id="open-places" aria-expanded="false" aria-controls="views">Places</button><button id="open-layers" aria-expanded="false" aria-controls="layers">Layers</button><button id="open-time" aria-expanded="false" aria-controls="time">Time</button><button id="help" aria-label="How to move around" title="How to move around">?</button><button id="back" hidden>Back to now</button></div>
+<div id="dock"><button id="surprise" hidden>Ride a bus</button><button id="open-places" aria-expanded="false" aria-controls="views">Search</button><button id="open-tv">Station TV</button><button id="open-layers" aria-expanded="false" aria-controls="layers">Layers</button><button id="open-time" aria-expanded="false" aria-controls="time">Time</button><button id="help" aria-label="How to move around" title="How to move around">?</button><button id="back" hidden>Back to now</button></div>
+<canvas id="mini" aria-hidden="true" title="Click to go there"></canvas>
 <div id="nav" role="group" aria-label="Move the camera"></div>
 <div id="hint" hidden><span id="hint-text"></span><button id="hint-close">Got it</button></div>
-<nav id="views" class="panel" aria-label="Places" hidden></nav>
+<nav id="views" class="panel" aria-label="Search and places" hidden></nav>
 <nav id="layers" class="panel" aria-label="Live layers" hidden></nav>
 <section id="time" class="panel" aria-label="Time and weather" hidden>
 <label><span id="clock"></span><input id="hour" type="range" min="0" max="1439" step="1" aria-label="Time of day"></label>
@@ -26,7 +27,9 @@
 <div id="wx" role="group" aria-label="Weather"></div>
 <p id="river"></p>
 </section>
-<footer id="credit" tabindex="0">Parks, trees and street lights: City of Philadelphia. Water: U.S. Census Bureau. Live: SEPTA, Amtraker, Indego, Open-Meteo, USGS, NOAA, ESPN.</footer>
+<section id="tv" aria-label="Departures" hidden></section>
+<div id="tvbar" hidden></div>
+<footer id="credit" tabindex="0">Parks, trees and street lights: City of Philadelphia. Water: U.S. Census Bureau. Buildings: City of Philadelphia. Live: SEPTA, Amtraker, Indego, Open-Meteo, USGS, NOAA, ESPN.</footer>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

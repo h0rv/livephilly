@@ -23,6 +23,12 @@ import { navigation } from "./navigate";
 import { gradePass } from "./grade";
 import { conditions, pollAlerts, pollRiver, pollTide } from "./conditions";
 import { RegionTimetable, type Region } from "./region";
+import { buildings, type Building } from "./buildings";
+import { fireworks } from "./fireworks";
+import { minimap } from "./minimap";
+import { search } from "./search";
+import { STATIONS } from "./stations";
+import { tv } from "./tv";
 import { AtmospherePass, createSky, moonDir, sunDir } from "./sky";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -58,6 +64,11 @@ const atmo = new AtmospherePass(camera, sky, U.uFogD);
 composer.addPass(atmo);
 if (!safeMode) composer.addPass(bloom);
 composer.addPass(gradePass());
+let station: ReturnType<typeof tv> | null = null;
+function shift() {
+  const wide = innerWidth > innerHeight;
+  camera.setViewOffset(innerWidth, innerHeight, wide ? -innerWidth * 0.22 : 0, wide ? 0 : innerHeight * 0.24, innerWidth, innerHeight);
+}
 function resize() {
   ratio = Math.min(ratio, maxRatio());
   renderer.setPixelRatio(ratio);
@@ -65,6 +76,7 @@ function resize() {
   composer.setPixelRatio(ratio);
   composer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
+  if (station?.on) shift(); else camera.clearViewOffset();
   camera.updateProjectionMatrix();
 }
 addEventListener("resize", resize);
@@ -255,7 +267,7 @@ function drawLabels() {
     const d = camera.position.distanceTo(l.p), v = P.copy(l.p).project(camera);
     l.w ||= l.e.offsetWidth;
     const x = (v.x * 0.5 + 0.5) * innerWidth, y = (0.5 - v.y * 0.5) * innerHeight;
-    const show = v.z < 1 && d > 120 && d < 5200 / l.tier && (d < 1100 || (camera.position.y - l.p.y) / d > 0.17) && x > l.w / 2 + 10 && x < innerWidth - l.w / 2 - 10 && y > (x < 480 || x > innerWidth - 340 ? 120 : 24) && y < innerHeight - 90 && !(x > innerWidth - 170 && y > innerHeight - 250) && !document.querySelector(".panel:not([hidden])") && !follow && !taken.some(([a, b, w]) => Math.abs(a - x) < (w + l.w) / 2 + 8 && Math.abs(b - y) < 18);
+    const show = v.z < 1 && d > 120 && d < 5200 / l.tier && (d < 1100 || (camera.position.y - l.p.y) / d > 0.17) && x > l.w / 2 + 10 && x < innerWidth - l.w / 2 - 10 && y > (x < 480 || x > innerWidth - 340 ? 120 : 24) && y < innerHeight - 90 && !(x > innerWidth - 170 && y > innerHeight - 250) && !document.querySelector(".panel:not([hidden])") && !follow && !station?.on && !taken.some(([a, b, w]) => Math.abs(a - x) < (w + l.w) / 2 + 8 && Math.abs(b - y) < 18);
     if (show) taken.push([x, y, l.w]);
     l.e.style.opacity = show ? "1" : "0";
     if (show) l.e.style.transform = `translate(${(x - l.w / 2).toFixed(1)}px,${y.toFixed(1)}px)`;
@@ -284,7 +296,18 @@ function counts() {
   buttons.get("ships")!.n.textContent = afloat.length ? String(afloat.length) : "–";
   buttons.get("bikes")!.n.textContent = bikeTotal === null ? "–" : String(bikeTotal);
 }
-for (const [k, p] of Object.entries(PLACES)) { const b = document.createElement("button"); b.textContent = p.label; b.onclick = () => { fly(k); panel(null); }; $("views").append(b); }
+const finder = search($("views"), {
+  places: Object.entries(PLACES).filter(([, p]) => p.label).map(([k, p]) => [p.label, () => { fly(k); panel(null); }]),
+  names: NAMES.map(([n, lon, lat]) => [n, lon, lat]),
+  visit: (lon, lat) => { PLACES.found = { label: "", at: [lon, lat], y: 20, from: [260, 230, 380] }; fly("found"); panel(null); },
+  station: (id) => { panel(null); station!.start(id); },
+  live: () => live,
+  ride: (route) => {
+    const v = [...(live?.vehicles.values() ?? [])].filter((x) => x.route === route).sort((a, b) => Math.hypot(a.x - controls.target.x, a.z - controls.target.z) - Math.hypot(b.x - controls.target.x, b.z - controls.target.z))[0];
+    if (!v) return false;
+    panel(null); flight = null; picked = follow = v.id; return true;
+  },
+});
 for (const [k, t] of [["live", "Live"], ["clear", "Clear"], ["cloud", "Cloudy"], ["rain", "Rain"], ["snow", "Snow"], ["fog", "Fog"]] as const) {
   const b = document.createElement("button"); b.textContent = t; b.ariaPressed = String(wxMode === k);
   b.onclick = () => { wxMode = k; if (k === "live") offset = 0; for (const o of $("wx").children) (o as HTMLButtonElement).ariaPressed = String(o === b); };
@@ -296,9 +319,10 @@ $<HTMLInputElement>("doy").oninput = (e) => { offset += (+(e.target as HTMLInput
 const PANELS = { places: "views", layers: "layers", time: "time" } as const;
 function panel(open: keyof typeof PANELS | null) {
   for (const [k, id] of Object.entries(PANELS)) { $(id).hidden = k !== open; $(`open-${k}`).ariaExpanded = String(k === open); }
+  if (open === "places") finder.open();
 }
 for (const [k, id] of Object.entries(PANELS)) $(`open-${k}`).onclick = () => panel($(id).hidden ? (k as keyof typeof PANELS) : null);
-addEventListener("keydown", (e) => { if (e.key === "Escape") { panel(null); picked = follow = null; } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { panel(null); picked = follow = null; station?.stop(); } if (e.key === "/" && !(e.target as HTMLElement).closest("input")) { e.preventDefault(); station?.stop(); panel("places"); } });
 canvas.addEventListener("pointerdown", () => panel(null));
 $("back").onclick = () => { offset = 0; ($("wx").firstElementChild as HTMLButtonElement).click(); };
 
@@ -314,15 +338,22 @@ function river() {
   el.textContent = [c.tideFt === null ? "" : `Delaware ${c.tideFt.toFixed(1)} ft${c.rising === null ? "" : c.rising ? ", rising" : ", falling"}`, c.riverTempF === null ? "" : `Schuylkill ${Math.round(c.riverTempF)}°F`].filter(Boolean).join(" · ");
 }
 
+const plots = buildings(renderer, camera, scene, () => atmo.uniforms.tDepth.value);
+let house: Building | null = null;
 let picked: string | null = null, cardText = "";
 const moving = () => [...(live?.vehicles.values() ?? [])].filter((v) => ["bus", "trolley"].includes(v.kind) && v.pace > 2.5 && Math.abs(v.x) < 2300 && Math.abs(v.z) < 2300);
 $("surprise").onclick = () => { const all = moving(), v = all[Math.floor(Math.random() * all.length)]; if (v) { panel(null); flight = null; picked = follow = v.id; } };
 let asked = q.get("ride");
+function tally() {
+  const c = { bus: 0, train: 0, plane: 0 };
+  for (const v of live?.vehicles.values() ?? []) c[v.kind === "bus" || v.kind === "trolley" ? "bus" : v.kind === "plane" ? "plane" : "train"]++;
+  return ([[c.bus, "bus", "buses"], [c.train, "train", "trains"], [c.plane, "plane", "planes"], [afloat.length, "ship", "ships"]] as const).filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`).join(" · ");
+}
 function status() {
   if (asked && live?.vehicles.has(asked)) { picked = follow = asked; asked = null; }
-  const el = $("live"), n = (live?.vehicles.size ?? 0) + afloat.length, bus = live?.ok.get("bus"), old = bus ? Math.round((wall - bus) / 6e4) : 0;
+  const el = $("live"), bus = live?.ok.get("bus"), old = bus ? Math.round((wall - bus) / 6e4) : 0;
   $("surprise").hidden = !!follow || !moving().length;
-  const text = q.get("feeds") === "off" ? "" : bus === undefined ? (failures.has("surface") ? "SEPTA is not answering. Trying again." : "") : old >= 2 ? `SEPTA data is ${old} min old. Trying again.` : `${n} buses, trains, planes and ships right now`;
+  const text = q.get("feeds") === "off" ? "" : bus === undefined ? (failures.has("surface") ? "SEPTA is not answering. Trying again." : "") : old >= 2 ? `SEPTA data is ${old} min old. Trying again.` : `${tally()} right now`;
   if (el.textContent !== text) el.textContent = text;
   el.className = old >= 2 ? "stale" : "";
   const by = ships.credit().join(", "); if (by && !$("credit").textContent!.includes(by)) $("credit").textContent += ` Ships: ${by}.`;
@@ -338,17 +369,19 @@ async function owner(hex: string) {
     if (a) owners.set(hex, JSON.stringify([[a.manufacturer, a.type].filter(Boolean).join(" "), a.registered_owner && a.registered_owner !== "Private" ? `Registered to ${a.registered_owner}` : ""]));
   } catch (e) { console.warn("aircraft details", e); }
 }
-function shipCard(s: ShipItem) {
+function shipCard(s: ShipItem | Building) {
   const el = $("card"), text = JSON.stringify(s.lines) + s.id;
   if (text === cardText) return;
   cardText = text; el.hidden = false; el.className = ""; el.replaceChildren();
   const h = document.createElement("h2"), a = document.createElement("a"), d = document.createElement("div"), close = document.createElement("button");
   h.textContent = s.title; el.append(h);
   for (const l of s.lines) { const p = document.createElement("p"); p.textContent = l; el.append(p); }
-  a.href = s.link.href; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = `${s.link.text} ↗`;
-  close.textContent = "Close"; close.onclick = () => { picked = null; }; d.append(close); el.append(a, d);
+  if (s.link) { a.href = s.link.href; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = `${s.link.text} ↗`; }
+  close.textContent = "Close"; close.onclick = () => { picked = null; }; d.append(close); if (s.link) el.append(a); el.append(d);
 }
 function card() {
+  if (house && picked === house.id) return shipCard(house);
+  if (house) { house = null; plots.clear(); }
   const ship = picked ? afloat.find((s) => s.id === picked) : undefined;
   if (ship) return shipCard(ship);
   const v = picked ? live?.vehicles.get(picked) : undefined, el = $("card");
@@ -399,6 +432,8 @@ canvas.addEventListener("pointerup", (e) => {
   if (Math.hypot(e.clientX - down[0]!, e.clientY - down[1]!) > 5) return;
   const hit = nearest(e.clientX, e.clientY);
   if (hit || !follow) picked = hit;
+  plots.clear();
+  if (!hit && !follow && !station?.on) plots.at(e.clientX, e.clientY).then((b) => { if (b && !picked && !follow) { house = b; picked = b.id; } }, (err) => console.warn("building", err));
   if (follow && hit) follow = live?.vehicles.has(hit) ? hit : null;
 });
 addEventListener("keydown", (e) => { if (e.key === "Escape") { picked = null; follow = null; } });
@@ -406,7 +441,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") { picked = null; fo
 const tags = new Map<string, { e: HTMLButtonElement; w: number }>();
 function drawTags() {
   const want = new Set<string>();
-  if (!follow && on.get("plane")) for (const v of live?.vehicles.values() ?? []) {
+  if (!follow && !station?.on && on.get("plane")) for (const v of live?.vehicles.values() ?? []) {
     if (!v.heli || v.y < 25) continue;
     const far = camera.position.distanceTo(P.set(v.x, v.y, v.z)); P.project(camera);
     const x = (P.x * 0.5 + 0.5) * innerWidth, y = (0.5 - P.y * 0.5) * innerHeight - 34;
@@ -419,7 +454,37 @@ function drawTags() {
   for (const [id, t] of tags) if (!want.has(id)) { t.e.remove(); tags.delete(id); }
 }
 
-const stepTonight = initTonight({ scene, camera, flyTo: (at, from) => { PLACES.venue = { label: "", at, y: 20, from }; fly("venue"); } });
+const boom = fireworks(scene, () => ratio);
+const mini = minimap(camera, controls, (x, z) => { follow = picked = null; flight = null; panel(null); const dx = x - controls.target.x, dz = z - controls.target.z; for (const p of [controls.target, camera.position]) { p.x += dx; p.z += dz; } });
+const wallClock = () => { const p = philly(now()); return { key: p.key, dow: p.dow, sec: p.sec, wall: Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) }; };
+let linesBefore = false, held = 0;
+station = tv({
+  fly: (s) => { const t = new THREE.Vector3(s.at[0], s.y + lift(...s.at), s.at[1]), c = t.clone().add(new THREE.Vector3(...s.from)); follow = picked = null; if (calm || !loaded) { flight = null; controls.target.copy(t); camera.position.copy(c); } else flight = { t0: performance.now(), ms: 3200, c0: camera.position.clone(), g0: controls.target.clone(), c1: c, g1: t }; },
+  clock: wallClock,
+  data: () => ({ live, subway, region: jersey }),
+  ride: (id) => { if (!live?.vehicles.has(id)) return false; flight = null; picked = follow = id; return true; },
+  status: () => (wxOk ? `${Math.round(live0.temp)}°F, ${live0.text}` : ""),
+  change: (s) => {
+    if (s) { if (!tvOn) linesBefore = on.get("lines")!; tvOn = true; offset = 0; if (wxMode !== "live") ($("wx").firstElementChild as HTMLButtonElement).click(); panel(null); hint.hidden = true; on.set("lines", s.below); shift(); }
+    else { tvOn = false; on.set("lines", linesBefore); camera.clearViewOffset(); }
+    buttons.get("lines")!.b.ariaPressed = String(on.get("lines"));
+  },
+});
+let tvOn = false;
+for (const e of ["pointerdown", "wheel", "keydown"]) addEventListener(e, () => { held = performance.now(); }, { passive: true });
+$("open-tv").onclick = () => station!.start([...STATIONS].sort((a, b) => Math.hypot(a.at[0] - controls.target.x, a.at[1] - controls.target.z) - Math.hypot(b.at[0] - controls.target.x, b.at[1] - controls.target.z))[0]!.id);
+function orbit(dt: number) {
+  if (!station?.on || flight || calm || performance.now() - held < 8000) return;
+  const a = dt * 0.018, c = Math.cos(a), n = Math.sin(a), x = camera.position.x - controls.target.x, z = camera.position.z - controls.target.z;
+  camera.position.x = controls.target.x + x * c - z * n; camera.position.z = controls.target.z + x * n + z * c;
+}
+let newYear = "";
+function celebrate() {
+  const p = philly(now()), on = p.month === 1 && p.day === 1 && p.hour === 0 && p.minute < 10;
+  if (on && newYear !== p.key && !boom.busy) { newYear = p.key; const [x, z] = toXZ(-75.1375, 39.9462); boom.launch(x, 0, z, ["#ffd36b", "#ff6a5c", "#7fc4ff", "#ffffff"], 600); }
+  if (!on) newYear = "";
+}
+const stepTonight = initTonight({ scene, camera, cheer: (at, color) => { const [x, z] = toXZ(...at); boom.launch(x, 20, z, [color, "#ffe9b8", "#ffffff"]); }, flyTo: (at, from) => { PLACES.venue = { label: "", at, y: 20, from }; fly("venue"); } });
 
 const failures = new Set<string>();
 function every(name: string, ms: number, f: () => Promise<void>) {
@@ -435,7 +500,7 @@ function every(name: string, ms: number, f: () => Promise<void>) {
 const hint = $("hint"), touch = matchMedia("(pointer: coarse)").matches;
 $("hint-text").textContent = touch ? "One finger moves. Pinch to zoom. Two fingers turn and tilt. Tap a bus or train to ride it." : "Drag to move. Scroll to zoom. Right-drag to turn and tilt. Click a bus or train to ride it.";
 const seen = () => { hint.hidden = true; localStorage.setItem("hint", "seen"); };
-hint.hidden = localStorage.getItem("hint") === "seen"; $("hint-close").onclick = seen; $("help").onclick = () => { hint.hidden = !hint.hidden; };
+hint.hidden = !!station.on || localStorage.getItem("hint") === "seen"; $("hint-close").onclick = seen; $("help").onclick = () => { hint.hidden = !hint.hidden; };
 const steer = navigation(camera, controls, canvas, () => { flight = null; panel(null); });
 let last = performance.now(), lit = 0, nextLook = 0, frames = 0;
 let samples = 0, missed = 0, stable = 0;
@@ -465,7 +530,8 @@ function frame(t: number) {
   requestAnimationFrame(frame);
   const raw = (t - last) / 1000, dt = Math.min(0.1, raw); last = t; frames++;
   U.uTime.value += dt; wall += raw * 1000; const drift = Date.now() - wall; wall += Math.abs(drift) > 1500 ? drift : drift * Math.min(1, dt * 0.5);
-  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); lit = t; }
+  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); celebrate(); mini(live, on); lit = t; }
+  boom.step(dt);
   photo?.step(dt); live?.step(dt, wall); ships.group.visible = offset === 0 && on.get("ships")!; ships.step(dt, camera);
   if (subway) { const p = philly(now()), sec = p.sec + (now().getTime() % 1000) / 1000; subway.step(p.key, p.dow, sec); if (live) jersey?.step(live, p.key, p.dow, sec); }
   const v = follow ? live?.vehicles.get(follow) : undefined, surface = !!v && v.kind !== "subway";
@@ -496,7 +562,7 @@ function frame(t: number) {
       camera.position.lerpVectors(flight.c0, flight.c1, e); camera.position.y += Math.sin(Math.PI * e) * far * 0.16; controls.target.lerpVectors(flight.g0, flight.g1, e);
       if (u === 1) flight = null;
     }
-    controls.update();
+    orbit(dt); controls.update();
     lookGoal.set(THREE.MathUtils.clamp(controls.target.x, -4300, 3900), THREE.MathUtils.clamp(controls.target.y, 0, 400), THREE.MathUtils.clamp(controls.target.z, -3600, 6300)).sub(controls.target);
     controls.target.add(lookGoal); camera.position.add(lookGoal);
     if (camera.position.y < 4) camera.position.y = 4;
@@ -539,6 +605,8 @@ async function start() {
     every("surface", 15e3, () => l.surface()); every("rail", 20e3, () => l.rail()); every("amtrak", 60e3, () => l.amtrak()); if (import.meta.env.DEV) every("planes", 12e3, () => l.planes());
   });
   loaded = true;
+  if (q.get("tv")) station!.start(q.get("tv")!);
+  if (q.get("fireworks")) { const [x, z] = toXZ(-75.1665, 39.9058); boom.launch(x, 20, z, ["#e8334a", "#ffe9b8", "#ffffff"], 30); fly("stadiums"); }
   const region = (await (await fetch(`${root}data/region.json`)).json()) as Region;
   jersey = new RegionTimetable(region); airport = new Airport(region.runways); airport.group.position.y = -8; scene.add(airport.group);
   const port = airport;

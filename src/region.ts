@@ -1,6 +1,7 @@
-import { pose, type Live, type Path } from "./live";
+import { along, pose, type Live, type Path } from "./live";
 import type { ModelName } from "./models";
 import { onBridge } from "./bridge";
+import { stopTime, type Due } from "./stations";
 
 type Service = [start: string, end: string, days: string, added?: string[], dropped?: string[]] | null;
 export type Region = { routes: Record<string, { name: string; color: string; cars: number; style: string; shapes: Record<string, number[]> }>; services: Record<string, Service>; trips: [string, string, string, string, number[]][]; runways: { ends: [string, string]; p: [number, number, number, number]; w: number }[] };
@@ -21,8 +22,20 @@ export class RegionTimetable {
     if (!v || v[4]?.includes(day)) return false;
     return !!v[3]?.includes(day) || (v[0] <= day && day <= v[1] && v[2][dow] === "1");
   }
-  at(day: string, dow: number, sec: number): Scheduled[] {
+  private load(day: string, dow: number) {
     if (this.day !== day) { this.day = day; this.active = this.data.trips.filter((t) => this.runs(this.data.services[t[1]] ?? null, day, dow)); }
+  }
+  due(stops: [number, number][], day: string, dow: number, sec: number): Due[] {
+    this.load(day, dow);
+    return this.active.flatMap(([route, , shape, dest, k], i) => {
+      if (k[k.length - 2]! < sec || k[0]! > sec + 5400) return [];
+      const path = this.paths.get(shape)!, r = this.data.routes[route]!, j = stopTime((s) => { const [x, z] = along(path, s); return [x, z]; }, k, stops);
+      if (j < 0 || k[j]! + 20 < sec || k[j]! > sec + 5400) return [];
+      return [{ id: `j${i}`, line: route === "ACL" ? "NJ Transit" : r.name, color: r.color.startsWith("#") ? r.color : `#${r.color}`, dest, sec: k[j]! + 20 }];
+    });
+  }
+  at(day: string, dow: number, sec: number): Scheduled[] {
+    this.load(day, dow);
     const out: Scheduled[] = [];
     this.active.forEach(([route, , shape, dest, k], i) => {
       if (sec < k[0]! || sec > k[k.length - 2]!) return;

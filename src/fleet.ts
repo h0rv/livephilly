@@ -121,7 +121,7 @@ export class Fleet {
       if (k <= 0) continue;
       const sig = plane ? 0 : signCell(v.title.startsWith("to ") ? `${v.route} ${v.title.slice(3)}` : v.title.includes(" to ") ? `${v.route} ${v.title.slice(v.title.indexOf(" to ") + 4)}` : v.route);
       if (!plane && v.id !== follow && d > 2500 && (v.x < -4600 || v.x > 3500 || v.z < -3800 || v.z > 6600)) continue;
-      const near = d / k < 220, ghost = (v.kind === "subway" && v.y < 1) || (v.route === "PATCO" && v.y < 1 && v.x < 2000), lane = LANE[v.kind] * Math.min(k, 2.2);
+      const near = d / k < 220, ghost = (under(v) && v.id !== follow) || (v.kind === "subway" && v.y < 1) || (v.route === "PATCO" && v.y < 1 && v.x < 2000), lane = LANE[v.kind] * Math.min(k, 2.2);
       C.set(v.color);
       let o = 0;
       for (const [i, car] of v.consist.entries()) {

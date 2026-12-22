@@ -1,4 +1,5 @@
 import { septa } from "./septa";
+import { stopTime, type Due } from "./stations";
 import amtrakTracks from "./amtrak.json";
 export const LON0 = -75.1636, LAT0 = 39.9526;
 const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180), KZ = 111132;
@@ -117,7 +118,9 @@ async function getJson<T>(url: string): Promise<T> {
   return r.json() as Promise<T>;
 }
 
+type AmtrakTrain = { trainID: string; trainNum: string; routeName: string; lat: number; lon: number; velocity: number; destName: string; trainState: string; heading?: string; lastValTS?: string; stations?: { code: string; schDep?: string; dep?: string; status?: string; platform?: string }[] };
 export class Live {
+  amtrakTrains: AmtrakTrain[] = [];
   vehicles = new Map<string, Vehicle>();
   ok = new Map<Kind, number>();
   constructor(readonly routes: Map<string, Route>) {}
@@ -183,8 +186,8 @@ export class Live {
   }
 
   async amtrak() {
-    type T = { trainID: string; trainNum: string; routeName: string; lat: number; lon: number; velocity: number; destName: string; trainState: string; heading?: string; lastValTS?: string };
-    const d = await getJson<Record<string, T[]>>("https://api-v3.amtraker.com/v3/trains");
+    const d = await getJson<Record<string, AmtrakTrain[]>>("https://api-v3.amtraker.com/v3/trains");
+    this.amtrakTrains = Object.values(d).flat().filter((t) => t.stations?.some((s) => s.code === "PHL"));
     for (const t of Object.values(d).flat()) {
       if (t.trainState !== "Active" || Math.abs(t.lat - LAT0) > 0.12 || Math.abs(t.lon - LON0) > 0.15) continue;
       // The feed can keep a departed train marked Active at its old platform.
@@ -247,8 +250,20 @@ export class Subway {
     for (const [id, date, type] of this.d.exceptions) if (date === day) { if (type === 1) on.add(id); else on.delete(id); }
     return on;
   }
-  step(day: string, dow: number, sec: number) {
+  private load(day: string, dow: number) {
     if (this.active.key !== day) { const on = this.services(day, dow); this.active = { key: day, trips: this.d.trips.filter((t) => on.has(t[1])) }; }
+  }
+  due(stops: [number, number][], day: string, dow: number, sec: number): Due[] {
+    this.load(day, dow);
+    return this.active.trips.flatMap(([route, , shape, dest, k], i) => {
+      if (k[k.length - 2]! < sec || k[0]! > sec + 5400) return [];
+      const path = this.paths.get(shape), j = path ? stopTime((s) => { const [x, z] = along(path, s); return [x, z]; }, k, stops) : -1;
+      if (j < 0 || k[j]! + 20 < sec || k[j]! > sec + 5400) return [];
+      return [{ id: `m${i}`, line: route, color: this.live.routes.get(route)!.color, dest, sec: k[j]! + 20 }];
+    });
+  }
+  step(day: string, dow: number, sec: number) {
+    this.load(day, dow);
     const seen = new Set<string>();
     this.active.trips.forEach(([route, , shape, dest, k], i) => {
       if (sec < k[0]! || sec > k[k.length - 2]!) return;

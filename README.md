@@ -28,11 +28,17 @@ bunx vite preview
 
 The first frame uses a citywide image baked from the saved meshes. If you change the capture, run `node pipeline/overview.mjs` to regenerate `src/overview.webp` before building. The viewer fills in the 3D view first, keeps the horizon in memory and gives more detail to buildings near the center of the screen.
 
-Desktop browsers also cache the base city and nearby blocks in the background. Add `?prefetch=all` to cache every detail level, `?prefetch=base` for the base city only or `?prefetch=off` for visible tiles only. Data Saver disables background downloads. Touch devices and slow connections default to the base city. Browsers can limit or clear stored data. Tile URLs include a content hash and stay fresh for a year. The index revalidates on each visit.
+Desktop browsers also cache the base city and nearby blocks in the background. Add `?prefetch=all` to cache every detail level, `?prefetch=base` for the base city only or `?prefetch=off` for visible tiles only. Data Saver disables background downloads. Slow desktop connections default to the base city. Phones and tablets load only the current view, with a 96 MiB budget for tile geometry and textures. If Safari repeatedly reloads the page, open `?safe=1` for a 32 MiB tile budget and a lower rendering resolution. You can combine this with Station TV using `?tv=30th&safe=1`. Browsers can limit or clear stored data. Tile URLs include a content hash and stay fresh for a year. The index revalidates on each visit.
 
 Run `node pipeline/bench.mjs` after a build to measure frame rate, frame times and tile requests in Chrome. It uses a 1280 by 720 viewport and a fixed flight from the skyline to City Hall. It blocks external feeds so changes in live data do not affect the comparison. The reported render width shows when the viewer reduced resolution to keep up.
 
 Run `bun run deploy` from a machine with the saved city and Cloudflare access. Wrangler builds the site and publishes `dist/` to Cloudflare Workers Static Assets. There is no Worker script. GitHub Pages only redirects the old link to the full site and preserves the query string. Pushing to `main` updates that redirect, not the city files.
+
+## Station TV
+
+Open `?tv=30th` on a TV or spare tablet for a live departures board over the station. The other stations are `suburban`, `cityhall`, `jefferson`, `8th` and `stadiums`. Regional Rail and Amtrak rows are live. Subway, PATCO and NJ Transit rows follow the timetable and say so.
+
+Clicking a building looks up its footprint and property record in the City of Philadelphia's open data. The year and use appear only when the recorded floor count fits the measured height.
 
 ## Sources
 

@@ -6,7 +6,7 @@ type Side = { name: string; short: string; score: string | null };
 type Game = { id: string; team: Team; start: number; timed: boolean; venue: string; city: string; state: "pre" | "in" | "post"; detail: string; called: boolean; home: Side; away: Side };
 type Show = { id: string; name: string; start: number; venue: string; at: [number, number] | null };
 type Loaded<T> = { state: "wait" | "ok" | "fail"; data: T };
-type Host = { scene: Scene; camera: Camera; flyTo: (at: [number, number], from: [number, number, number]) => void };
+type Host = { scene: Scene; camera: Camera; flyTo: (at: [number, number], from: [number, number, number]) => void; cheer: (at: [number, number], color: string) => void };
 
 const TEAMS: Team[] = [
   { id: "phi", name: "Flyers", path: "hockey/nhl", color: "#f7681c" },
@@ -199,7 +199,10 @@ export function initTonight(host: Host) {
       for (const l of games.values()) for (const g of l.data) {
         const e = fresh.get(g.id), c = e?.competitions[0], s = c?.status ?? e?.status;
         if (!c || !s) continue;
+        const before = { score: +(g.home.score ?? NaN), state: g.state };
         Object.assign(g, standing(s), { start: Date.parse(e!.date), home: side(c.competitors.find((x) => x.homeAway === "home")), away: side(c.competitors.find((x) => x.homeAway === "away")) });
+        const at = VENUES[g.venue], ours = +(g.home.score ?? NaN), won = before.state === "in" && g.state === "post" && ours > +(g.away.score ?? NaN);
+        if (at && !g.called && (won || (before.state === "in" && ours > before.score && !g.team.path.startsWith("basketball")))) host.cheer(at, g.team.color);
       }
     }
     render();
