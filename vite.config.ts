@@ -1,4 +1,4 @@
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 const proxy = {
   "/api/phl": { target: "https://www.phl.org", changeOrigin: true, rewrite: () => "/drupalbin/flight-feed/airit.xml" },
@@ -16,4 +16,24 @@ const localPhoto: Plugin = {
     });
   },
 };
-export default defineConfig({ plugins: [localPhoto], server: { port: 5190, strictPort: true, proxy }, preview: { port: 4190, proxy }, worker: { format: "es" } });
+// A local checkout may also contain private imagery and City model files.
+const pagesAssets: Plugin = {
+  name: "pages-assets",
+  apply: "build",
+  generateBundle() {
+    for (const fileName of [
+      "data/routes.json", "data/subway.json", "data/region.json", "data/roads.bin", "data/terrain.bin",
+      "osm/buildings.bin", "osm/ground.bin",
+      "draco/draco_decoder.js", "draco/draco_decoder.wasm", "draco/draco_wasm_wrapper.js",
+    ]) {
+      this.emitFile({ type: "asset", fileName, source: readFileSync(`public/${fileName}`) });
+    }
+  },
+};
+export default defineConfig(({ mode }) => ({
+  plugins: [localPhoto, mode === "pages" && pagesAssets],
+  build: { copyPublicDir: mode !== "pages" },
+  server: { port: 5190, strictPort: true, proxy },
+  preview: { port: 4190, proxy },
+  worker: { format: "es" },
+}));
