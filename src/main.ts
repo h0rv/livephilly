@@ -5,7 +5,6 @@ const root = import.meta.env.BASE_URL;
 import * as THREE from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
-import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { Fleet, height, KINDS } from "./fleet";
@@ -28,12 +27,10 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const q = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("scene");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-let ratio = Math.min(devicePixelRatio, 1.5);
+const maxRatio = () => Math.min(devicePixelRatio, 1.5);
+let ratio = maxRatio();
 renderer.setPixelRatio(ratio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.shadowMap.autoUpdate = false;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(42, 1, 5, 40000);
 const controls = new MapControls(camera, canvas);
@@ -43,21 +40,20 @@ const sky = createSky(renderer);
 scene.add(sky.mesh);
 U.uSkyLut.value = sky.atmosphere.texture; U.uEnv.value = sky.env;
 const sun = new THREE.DirectionalLight(0xffffff, 3);
-sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 1.2;
 const hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 1);
 scene.add(sun, sun.target, hemi);
 
 const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType) });
 const composer = new EffectComposer(renderer, target);
+// Atmosphere and grade swap buffers twice. Only the scene needs MSAA and depth.
+composer.writeBuffer.samples = 0;
+composer.writeBuffer.depthTexture = null;
+composer.writeBuffer.depthBuffer = false;
 const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.55, 0.9);
 composer.addPass(new RenderPass(scene, camera));
 const atmo = new AtmospherePass(camera, sky, U.uFogD);
 composer.addPass(atmo);
 composer.addPass(bloom);
-composer.addPass(new OutputPass());
 composer.addPass(gradePass());
 function resize() {
   renderer.setPixelRatio(ratio);
@@ -419,7 +415,22 @@ $("hint-text").textContent = touch ? "One finger moves. Pinch to zoom. Two finge
 const seen = () => { hint.hidden = true; localStorage.setItem("hint", "seen"); };
 hint.hidden = localStorage.getItem("hint") === "seen"; $("hint-close").onclick = seen; $("help").onclick = () => { hint.hidden = !hint.hidden; };
 const steer = navigation(camera, controls, canvas, () => { flight = null; panel(null); });
-let last = performance.now(), lit = 0, slow = 0, frames = 0;
+let last = performance.now(), lit = 0, nextLook = 0, frames = 0;
+let samples = 0, missed = 0, stable = 0;
+function tuneResolution(seconds: number) {
+  if (!loaded || seconds <= 0 || seconds > 0.1 || document.hidden) return;
+  if (seconds > 0.021) missed++;
+  if (++samples < 60) return;
+  // Drop a step on sustained missed refreshes, not on one shader compilation.
+  // Recover slowly to avoid reallocating render targets during camera motion.
+  stable = missed <= 1 ? stable + 1 : 0;
+  const ceiling = maxRatio(), floor = Math.min(0.8, ceiling);
+  const next = missed >= 10 ? Math.max(floor, ratio - 0.15)
+    : stable >= 8 && !photoLeft ? Math.min(ceiling, ratio + 0.1) : ratio;
+  missed = samples = 0;
+  if (Math.abs(next - ratio) < 0.01) return;
+  ratio = next; stable = 0; resize();
+}
 const spots = dots(() => ratio); scene.add(spots.points);
 const ride = { c0: new THREE.Vector3(), g0: new THREE.Vector3(), id: "", u: 0, h: 0, c: new THREE.Vector3(), g: new THREE.Vector3(), at: new THREE.Vector3() };
 const camGoal = new THREE.Vector3(), lookGoal = new THREE.Vector3();
@@ -432,7 +443,7 @@ function frame(t: number) {
   requestAnimationFrame(frame);
   const raw = (t - last) / 1000, dt = Math.min(0.1, raw); last = t; frames++;
   U.uTime.value += dt; wall += raw * 1000; const drift = Date.now() - wall; wall += Math.abs(drift) > 1500 ? drift : drift * Math.min(1, dt * 0.5);
-  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); if (photo) photoLeft = photo.look(camera.position, follow ? live?.vehicles.get(follow) : flight?.g1, facing()); lit = t; }
+  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); lit = t; }
   photo?.step(dt); live?.step(dt, wall); ships.group.visible = offset === 0 && on.get("ships")!; ships.step(dt, camera);
   if (subway) { const p = philly(now()), sec = p.sec + (now().getTime() % 1000) / 1000; subway.step(p.key, p.dow, sec); if (live) jersey?.step(live, p.key, p.dow, sec); }
   const v = follow ? live?.vehicles.get(follow) : undefined, surface = !!v && v.kind !== "subway";
@@ -470,12 +481,15 @@ function frame(t: number) {
   }
   const d = camera.position.y + camera.position.distanceTo(controls.target) * 0.2, near = THREE.MathUtils.clamp(d * 0.03, 1, 40);
   if (Math.abs(near / camera.near - 1) > 0.1) { camera.near = near; camera.updateProjectionMatrix(); }
+  if (photo && t >= nextLook) {
+    photoLeft = photo.look(camera, flight?.g1, facing());
+    nextLook = t + (photoLeft || flight || follow ? 65 : 150);
+  }
   stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value); if (live) spots.draw(live, camera, follow, on, 1 - wx().fog * 0.85); drawLabels(); drawTags();
   const w = wx(); fallM.uniforms.uSnowing!.value = w.snow > w.rain ? 1 : 0; fallM.uniforms.uAmt!.value = Math.max(w.rain, w.snow); fallP.visible = w.rain + w.snow > 0.02;
   sky.renderClouds(camera, dt, w.wind);
   composer.render(dt);
-  slow = raw > 0.03 && raw < 0.5 ? slow + 1 : Math.max(0, slow - 1);
-  if (loaded && slow > 70 && ratio > 1) { ratio = Math.max(1, ratio - 0.35); slow = 0; resize(); }
+  tuneResolution(raw);
 }
 
 const geoWorker = (buildings: ArrayBuffer, ground: ArrayBuffer) => new Promise<GeoResult>((ok, no) => {

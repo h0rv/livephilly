@@ -300,8 +300,8 @@ export class AtmospherePass extends Pass {
           vec3 dx=abs(l.z-p.z)<abs(r.z-p.z)?p-l:r-p, dy=abs(b.z-p.z)<abs(t.z-p.z)?p-b:t-p; vec3 n=normalize(cross(dx,dy)); float z=-p.z;
           float R=clamp(z*.022,5.,45.); vec2 rad=min(R*vec2(uProj[0][0],uProj[1][1])*.5/z,vec2(.12));
           float a=6.2831853*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))), s=0.;
-          for(int i=0;i<12;i++){ float k=(float(i)+.5)/12., g=a+float(i)*2.3999632; vec3 v=P(vUv+vec2(cos(g),sin(g))*rad*sqrt(k))-p; float vv=dot(v,v); s+=max(0.,dot(v,n)-.0016*z-.12)/sqrt(vv+.4)*(1.-smoothstep(0.,R*R*2.2,vv)); }
-          gl_FragColor=vec4(clamp(1.-s/12.*1.75,0.,1.)); }`,
+          for(int i=0;i<8;i++){ float k=(float(i)+.5)/8., g=a+float(i)*2.3999632; vec3 v=P(vUv+vec2(cos(g),sin(g))*rad*sqrt(k))-p; float vv=dot(v,v); s+=max(0.,dot(v,n)-.0016*z-.12)/sqrt(vv+.4)*(1.-smoothstep(0.,R*R*2.2,vv)); }
+          gl_FragColor=vec4(clamp(1.-s/8.*1.75,0.,1.)); }`,
     }));
     this.uniforms = { ...this.shared, tDiffuse: { value: null as Texture | null }, tAO: { value: this.ao.texture as Texture }, uWorld: { value: new Matrix4() }, uFogD: fogD, uAO: { value: 1 }, uHaze: { value: 0.000018 }, uSkyLut: sky.uniforms.uSkyLut, uSunAz: sky.uniforms.uSunAz };
     this.quad = new FullScreenQuad(new ShaderMaterial({
@@ -312,7 +312,7 @@ export class AtmospherePass extends Pass {
         void main(){ vec4 c=texture2D(tDiffuse,vUv); float dp=textureLod(tDepth,vUv,0.).r;
           if(dp>=1.){ vec4 f=uInv*vec4(vUv*2.-1.,1.,1.); vec3 dir=normalize(mat3(uWorld)*f.xyz); if(dir.y<0.) c.rgb=skyColor(uSkyLut,uSunAz,dir); }
           if(dp<1.){ vec4 v=uInv*vec4(vec3(vUv,dp)*2.-1.,1.); vec3 p=v.xyz/v.w; float z=-p.z,s=0.,w=0.;
-            for(int y=-1;y<=2;y++) for(int x=-1;x<=2;x++){ vec2 u=vUv+(vec2(float(x),float(y))-.5)*uPx; float k=exp(-abs(Z(u)-z)/(z*.012+.6)); s+=textureLod(tAO,u,0.).r*k; w+=k; }
+            for(int y=0;y<2;y++) for(int x=0;x<2;x++){ vec2 u=vUv+(vec2(float(x),float(y))-.5)*uPx; float k=exp(-abs(Z(u)-z)/(z*.012+.6)); s+=textureLod(tAO,u,0.).r*k; w+=k; }
             float d=length(p); c.rgb*=mix(1.,w>.001?s/w:1.,uAO*exp(-d*.00013));
             vec3 dir=normalize(mat3(uWorld)*p), sky=skyColor(uSkyLut,uSunAz,dir);
             vec3 ext=exp(-d*uHaze*vec3(.75,1.,1.5)-d*d*uFogD*uFogD); c.rgb=c.rgb*ext+sky*(1.-ext); }

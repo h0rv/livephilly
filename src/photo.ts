@@ -1,14 +1,14 @@
-import { BufferAttribute, BufferGeometry, ExternalTexture, Group, Mesh, ShaderMaterial, Sphere, Vector3, Vector4, type WebGLRenderer } from "three";
+import { Box3, Frustum, Matrix4, type PerspectiveCamera, BufferAttribute, BufferGeometry, ExternalTexture, Group, Mesh, ShaderMaterial, Sphere, Vector3, Vector4, type WebGLRenderer } from "three";
 import { CITYMAP_GLSL } from "./citymap";
 import { SKY_GLSL } from "./sky";
 import { HASH, U } from "./materials";
 import type { Pack, Tile } from "./tile.worker";
 
-const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190], BUSY = 4;
+const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190];
 type Spec = { key: string } & { [K in (typeof TIERS)[number]]?: Pack | null };
-type Index = { ground: number; credits: string[]; chunks: Spec[] };
+type Index = { directory?: string; ground: number; credits: string[]; chunks: Spec[] };
 type Shown = { tier: number; group: Group; fade: { value: number }; free(): void };
-type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean };
+type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean; box: Box3; seen: number; retry: number; errors: number };
 
 const gap = (b: Pack["bounds"], x: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
 
@@ -73,12 +73,24 @@ export async function photoCity(renderer: WebGLRenderer) {
   const head = await fetch("/photo/city.json");
   if (!head.ok || !head.headers.get("content-type")?.includes("json")) throw new Error("Missing photo/city.json");
   const index = (await head.json()) as Index, group = new Group(), gl = renderer.getContext() as WebGL2RenderingContext;
-  const chunks: Chunk[] = index.chunks.filter((spec) => spec.far ?? spec.near).map((spec) => ({ spec, bounds: (spec.near ?? spec.far)!.bounds, have: [], busy: false }));
+  const chunks: Chunk[] = index.chunks.filter(spec => spec.far ?? spec.near).map(spec => {
+    const bounds = (spec.near ?? spec.far)!.bounds, box = new Box3();
+    for (const tier of TIERS) {
+      const b = spec[tier]?.bounds;
+      if (!b) continue;
+      box.expandByPoint(new Vector3(b[0], -100, b[1]));
+      box.expandByPoint(new Vector3(b[2], 450, b[3]));
+    }
+    // A margin starts loading adjacent blocks before they enter the viewport.
+    box.expandByVector(new Vector3(150, 0, 150));
+    return { spec, bounds, box, have: [], busy: false, seen: 0, retry: 0, errors: 0 };
+  });
+  const frustum = new Frustum(), viewProjection = new Matrix4();
   const workers = Array.from({ length: Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
   const waiting = new Map<number, (t: Tile) => void>(), jobs: { run(): void; cost: number }[] = [];
   for (const w of workers) w.onmessage = (e: MessageEvent<Tile>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
   let next = 0, busy = 0, first = true;
-  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack }); });
+  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city" }); });
   const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
   const see = new Vector4();
   const store = [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4], [gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE], [gl.UNPACK_ROW_LENGTH, 0]] as const;
@@ -100,7 +112,7 @@ export async function photoCity(renderer: WebGLRenderer) {
       for (const [layer, image] of p.images.entries()) void job(() => {
         bind(); store.forEach(([k, v]) => state.pixelStorei(k, v));
         gl.texSubImage3D(T, 0, 0, 0, layer, p.w, p.h, 1, gl.RGBA, gl.UNSIGNED_BYTE, image);
-      }, layer ? 0 : 2);
+      }, 1);
       await job(() => { bind(); gl.generateMipmap(T); }, 1);
       const b = new BufferGeometry();
       b.setAttribute("spot", new BufferAttribute(p.position, 4)); b.setAttribute("uv", new BufferAttribute(p.uv, 2, true)); b.setIndex(new BufferAttribute(p.index, 1));
@@ -119,23 +131,43 @@ export async function photoCity(renderer: WebGLRenderer) {
     for (let i = 1; i < TIERS.length; i++) if (c.spec[TIERS[i]!] && (d < REACH[i]! * (now >= i ? 1.3 : 1) || (!want && !c.spec.far))) want = i;
     return want;
   }
-  function look(eye: { x: number; y: number; z: number }, at?: { x: number; z: number } | null, ahead?: { x: number; z: number }) {
+  function look(camera: PerspectiveCamera, destination: Vector3 | undefined, ahead?: { x: number; z: number }) {
+    const eye = camera.position, now = performance.now();
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const want: { c: Chunk; tier: number; rank: number }[] = [];
     for (const c of chunks) {
-      if (c.busy) continue;
-      const d = Math.min(Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40)), at ? gap(c.bounds, at.x, at.z) + 120 : Infinity), tier = pick(c, d), base = c.spec.far ? 0 : tier;
+      const arrival = destination ? gap(c.bounds, destination.x, destination.z) : Infinity;
+      if (!frustum.intersectsBox(c.box) && arrival > 300) {
+        if (!c.busy && c.have.length && now - c.seen > 6000) {
+          for (const shown of c.have) shown.free();
+          c.have.length = 0;
+        }
+        continue;
+      }
+      c.seen = now;
+      if (c.busy || c.retry > now) continue;
+      // Prefetch the destination's base mesh, not street detail for a passing camera.
+      if (destination && c.have.length) continue;
+      const d = Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40));
+      const tier = pick(c, d), base = c.spec.far ? 0 : tier;
       const mx = (c.bounds[0] + c.bounds[2]) / 2 - eye.x, mz = (c.bounds[1] + c.bounds[3]) / 2 - eye.z;
       const behind = ahead && gap(c.bounds, eye.x, eye.z) > 0 && mx * ahead.x + mz * ahead.z < 0.35 * Math.hypot(mx, mz) ? 600 : 0;
-      if (!c.have.length) want.push({ c, tier: base, rank: d + behind });
+      if (!c.have.length) want.push({ c, tier: base, rank: Math.min(d + behind, arrival + 200) });
       else if (c.have.at(-1)!.tier !== tier) { if (tier === 0) { const [a, b] = [c.have[0]!, c.have.at(-1)!]; if (a !== b) { a.group.visible = true; c.busy = true; swap(c, b, a); } } else want.push(c.have.at(-1)!.tier === 0 && tier > 1 && c.spec.near ? { c, tier: 1, rank: d + behind + 100 } : { c, tier, rank: d + behind + 350 }); }
     }
     want.sort((a, b) => a.rank - b.rank);
-    for (const { c, tier } of want.slice(0, Math.max(0, (first ? 18 : BUSY) - busy))) {
+    const capacity = first ? workers.length * 2 : destination ? 3 : workers.length;
+    for (const { c, tier } of want.slice(0, Math.max(0, capacity - busy))) {
       c.busy = true; busy++;
       void build(c.spec[TIERS[tier]!]!, tier).then((s) => {
+        c.errors = 0;
         const old = c.have.at(-1); c.have.push(s);
         if (old) swap(c, old, s); else { s.fade.value = 1; c.busy = false; }
-      }).catch((e: unknown) => { console.warn("photo", e); c.busy = false; }).finally(() => { busy--; });
+      }).catch((e: unknown) => {
+        c.retry = performance.now() + Math.min(30000, 1000 * 2 ** c.errors++);
+        console.warn("photo", e); c.busy = false;
+      }).finally(() => { busy--; });
     }
     if (first && !want.length && !busy) first = false;
     return want.length + busy;
@@ -149,7 +181,7 @@ export async function photoCity(renderer: WebGLRenderer) {
       fades.delete(f); f.c.busy = false;
       if (f.from.tier === 0) f.from.group.visible = false; else { f.from.free(); f.c.have = f.c.have.filter((h) => h !== f.from); }
     }
-    const t0 = performance.now(), budget = first ? 7 : 3; let room = first ? 1e3 : 3;
+    const t0 = performance.now(), budget = first ? 3 : 2; let room = first ? 24 : 12;
     while (jobs.length && performance.now() - t0 < budget) { const j = jobs[0]!; if (j.cost > room) break; room -= j.cost; jobs.shift(); j.run(); }
   }
   const tiers = (x: number, z: number, r: number) => chunks.filter((c) => gap(c.bounds, x, z) < r).map((c) => `${c.have.at(-1)?.tier ?? "-"}/${pick(c, gap(c.bounds, x, z))}`).join(" ");

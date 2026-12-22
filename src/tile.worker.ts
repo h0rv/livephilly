@@ -3,7 +3,7 @@ export type Pack = { file: string; parts?: number; bounds: [number, number, numb
 export type TilePart = { w: number; h: number; images: Uint8Array[]; position: Int16Array; uv: Uint16Array; index: Uint32Array };
 export type Tile = { id: number; parts: TilePart[]; origin: [number, number, number]; scale: number; radius: number; center: [number, number, number]; error?: string };
 
-const STACK = 8;
+const STACK = 24;
 const sheet = new OffscreenCanvas(512, 512), pen = sheet.getContext("2d", { willReadFrequently: true })!;
 function pixels(m: ImageBitmap) {
   if (sheet.width < m.width || sheet.height < m.height) { sheet.width = Math.max(sheet.width, m.width); sheet.height = Math.max(sheet.height, m.height); }
@@ -11,11 +11,11 @@ function pixels(m: ImageBitmap) {
   const d = pen.getImageData(0, 0, m.width, m.height).data; m.close();
   return new Uint8Array(d.buffer);
 }
-self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack }>) => {
-  const { id, pack } = e.data;
+self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; directory: string }>) => {
+  const { id, pack, directory } = e.data;
   try {
     const load = async (suffix: string) => {
-      const r = await fetch(`/photo/city/${pack.file}${suffix}`);
+      const r = await fetch(`/photo/${directory}/${pack.file}${suffix}`, { signal: AbortSignal.timeout(45000) });
       if (!r.ok) throw new Error(`${pack.file}${suffix}: ${r.status}`);
       return r.arrayBuffer();
     };
@@ -26,9 +26,22 @@ self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack }>) => {
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const s of pack.records) { const p = new Float32Array(data, ...s.pos); for (let i = 0; i < p.length; i++) { const k = i % 3; if (p[i]! < lo[k]!) lo[k] = p[i]!; if (p[i]! > hi[k]!) hi[k] = p[i]!; } }
     const origin = lo.map((v, k) => (v + hi[k]!) / 2) as Tile["origin"], scale = Math.max(...lo.map((v, k) => hi[k]! - v)) / 65000;
-    const images = await Promise.all(pack.records.map((s) => createImageBitmap(new Blob([new Uint8Array(data, ...s.image)], { type: "image/jpeg" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+    // Limit open bitmaps even on the largest packs (over 1,000 JPEGs).
+    const images: { width: number; height: number; pixels: Uint8Array }[] = [];
+    for (let start = 0; start < pack.records.length; start += 12) {
+      const batch = pack.records.slice(start, start + 12);
+      images.push(...await Promise.all(batch.map(async s => {
+        const jpeg = new Blob([new Uint8Array(data, ...s.image)], { type: "image/jpeg" });
+        const m = await createImageBitmap(jpeg, { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+        return { width: m.width, height: m.height, pixels: pixels(m) };
+      })));
+    }
     const groups = new Map<string, number[]>();
-    images.forEach((m, i) => { const k = `${m.width},${m.height}`; groups.set(k, [...(groups.get(k) ?? []), i]); });
+    images.forEach((m, i) => {
+      const k = `${m.width},${m.height}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(i);
+    });
     const stacks = [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / STACK) }, (_, i) => g.slice(i * STACK, (i + 1) * STACK)));
     const parts = stacks.map((list): TilePart => {
       const vs = list.reduce((n, i) => n + pack.records[i]!.pos[1] / 3, 0), is = list.reduce((n, i) => n + pack.records[i]!.index[1], 0);
@@ -43,7 +56,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack }>) => {
         for (let j = 0; j < ix.length; j++) index[at + j] = ix[j]! + v;
         v += n; at += ix.length;
       });
-      return { w, h, images: list.map((i) => pixels(images[i]!)), position, uv, index };
+      return { w, h, images: list.map((i) => images[i]!.pixels), position, uv, index };
     });
     const out: Tile = { id, parts, origin, scale, center: origin, radius: Math.hypot(...lo.map((x, k) => hi[k]! - x)) / 2 };
     self.postMessage(out, { transfer: parts.flatMap((p) => [p.position.buffer, p.uv.buffer, p.index.buffer, ...p.images.map((m) => m.buffer)]) });

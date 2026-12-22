@@ -26,6 +26,10 @@ bunx vite preview
 
 `pipeline/export.mjs` checks each indexed pack against its recorded size and copies every level into `dist/photo/`. The export splits packs over 24 MiB into parts that the browser reassembles before decoding. It never copies the capture cache. The full build needs about 5.2 GB of space.
 
+The browser requests tiles around the camera view. During a flight it loads a base mesh at the destination and waits until arrival to choose finer detail. Tile URLs include a hash of the file contents. Cloudflare tells browsers they can reuse these files for a year without checking again. The index still revalidates on each visit.
+
+Run `node pipeline/bench.mjs` after a build to measure frame rate, frame times and tile requests in Chrome. It uses a 1280 by 720 viewport and a fixed flight from the skyline to City Hall. It blocks external feeds so changes in live data do not affect the comparison. The reported render width shows when the viewer reduced resolution to keep up.
+
 Run `bun run deploy` from a machine with the saved city and Cloudflare access. Wrangler builds the site and publishes `dist/` to Cloudflare Workers Static Assets. There is no Worker script. GitHub Pages only redirects the old link to the full site and preserves the query string. Pushing to `main` updates that redirect, not the city files.
 
 ## Sources
