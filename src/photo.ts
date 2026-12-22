@@ -5,7 +5,7 @@ import { HASH, U } from "./materials";
 import type { Pack, Tile } from "./tile.worker";
 import { prefetchCity } from "./tileCache";
 import { compact, safeMode } from "./device";
-import { MiB, selectTiles, textureEdge, tileBytes } from "./mobileTiles";
+import { MiB, selectTiles, texturePixels, tileBytes } from "./mobileTiles";
 
 const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190];
 type Spec = { key: string; ring?: boolean } & { [K in (typeof TIERS)[number]]?: Pack | null };
@@ -104,7 +104,7 @@ export async function photoCity(renderer: WebGLRenderer) {
   const read = (pack: Pack, tier: number) => new Promise<Tile>((ok) => {
     const id = next++;
     waiting.set(id, ok);
-    workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city", edge: compact ? textureEdge(tier) : 0 });
+    workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city", pixelLimit: compact ? texturePixels(tier, safeMode) : 0 });
   });
   const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
   const see = new Vector4();
@@ -146,6 +146,8 @@ export async function photoCity(renderer: WebGLRenderer) {
     for (let i = 1; i < TIERS.length; i++) if (c.spec[TIERS[i]!] && (d < REACH[i]! * (now >= i ? 1.3 : 1) || (!want && !c.spec.far))) want = i;
     return want;
   }
+  const lastFocus = new Vector3(Infinity, 0, 0);
+  let restingSince = 0;
   function look(camera: PerspectiveCamera, focus: Vector3, destination: Vector3 | undefined, ahead?: { x: number; z: number }) {
     const eye = camera.position, now = performance.now();
     if (!compact && !preload && index.directory === "packed") {
@@ -157,7 +159,11 @@ export async function photoCity(renderer: WebGLRenderer) {
     frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const want: { c: Chunk; tier: number; rank: number }[] = [];
     const horizon: Chunk[] = [];
-    const mobileView: { c: Chunk; rank: number; far: number; near: number }[] = [];
+    const mobileView: { c: Chunk; rank: number; far: number; near: number; fine: number; fallback: number }[] = [];
+    if (compact && (destination || lastFocus.distanceToSquared(focus) > 35 ** 2)) {
+      lastFocus.copy(focus);
+      restingSince = now;
+    }
     for (const c of chunks) {
       const arrival = destination ? gap(c.bounds, destination.x, destination.z) : Infinity;
       if (!frustum.intersectsBox(c.box) && arrival > 300) {
@@ -185,9 +191,13 @@ export async function photoCity(renderer: WebGLRenderer) {
       const behind = ahead && gap(c.bounds, eye.x, eye.z) > 0 && mx * ahead.x + mz * ahead.z < 0.35 * Math.hypot(mx, mz) ? 600 : 0;
       if (compact) {
         if (!c.spec.far) continue;
-        const near = !safeMode && !destination && d < 850 && c.spec.near;
-        mobileView.push({ c, rank: Math.min(d + behind, center + 250, arrival + 200),
-          far: tileBytes(c.spec.far, 0), near: near ? tileBytes(near, 1) : 0 });
+        const near = !safeMode && !destination && (d < 850 || (center < 300 && distance < 3000)) && c.spec.near;
+        // Only decode a fine pack for a settled close-up, never along a flight.
+        const fine = near && center === 0 && distance < 700 && (now - restingSince > 450 || c.have[0]?.tier === 2) && c.spec.fine;
+        const upgrading = fine && c.have[0] && c.have[0].tier !== 2;
+        mobileView.push({ c, rank: Math.min(d + behind + 100, center, arrival),
+          far: tileBytes(c.spec.far, 0, safeMode), near: near ? tileBytes(near, 1) : 0,
+          fine: fine ? tileBytes(fine, 2) : 0, fallback: upgrading ? tileBytes(c.spec[TIERS[c.have[0]!.tier]!]!, c.have[0]!.tier) : 0 });
         continue;
       }
       const shown = c.have.at(-1);
@@ -208,7 +218,10 @@ export async function photoCity(renderer: WebGLRenderer) {
       const keep = new Set<Chunk>();
       for (const [{ c, rank }, tier] of selected) {
         if (c.have[0]?.tier === tier) keep.add(c);
-        else if (!c.busy && c.retry <= now) want.push({ c, tier, rank });
+        else {
+          if (tier === 2) keep.add(c);
+          if (!c.busy && c.retry <= now) want.push({ c, tier, rank });
+        }
       }
       // Release the previous view before starting replacements. In-flight jobs
       // keep their reservation until they finish, even after the camera moves.
@@ -228,10 +241,11 @@ export async function photoCity(renderer: WebGLRenderer) {
       // Large texture packs must not occupy every slot while base tiles are missing.
       if (tier > 0 && detailed >= (compact ? 1 : bare ? 3 : workers.length + 1)) continue;
       const pack = c.spec[TIERS[tier]!]!;
+      const fallback = c.reserved;
       if (memory) {
-        const bytes = tileBytes(pack, tier);
+        const bytes = tileBytes(pack, tier, safeMode);
         if (memory.reserved + bytes > memory.limit) continue;
-        c.reserved = bytes;
+        c.reserved += bytes;
         memory.reserved += bytes;
         memory.peak = Math.max(memory.peak, memory.reserved);
       }
@@ -239,10 +253,15 @@ export async function photoCity(renderer: WebGLRenderer) {
       c.busy = true; busy++;
       void build(pack, tier).then((s) => {
         c.errors = 0;
+        if (memory && fallback) {
+          c.have.pop()?.free();
+          memory.reserved -= fallback;
+          c.reserved -= fallback;
+        }
         const old = c.have.at(-1); c.have.push(s);
         if (old) swap(c, old, s); else { s.fade.value = 1; c.busy = false; }
       }).catch((e: unknown) => {
-        if (memory) { memory.reserved -= c.reserved; c.reserved = 0; }
+        if (memory) { memory.reserved -= c.reserved - fallback; c.reserved = fallback; }
         c.retry = performance.now() + Math.min(30000, 1000 * 2 ** c.errors++);
         console.warn("photo", e); c.busy = false;
       }).finally(() => { busy--; if (tier > 0) detailed--; });

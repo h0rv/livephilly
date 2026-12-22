@@ -38,9 +38,10 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const q = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("scene");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-const pixelBudget = safeMode ? 450_000 : compact ? 900_000 : 3_500_000;
-const maxRatio = () => Math.min(devicePixelRatio, safeMode ? 1 : compact ? 1.5 : 2, Math.sqrt(pixelBudget / (innerWidth * innerHeight)));
-let ratio = Math.min(1.5, maxRatio());
+const phone = matchMedia("(max-width: 760px), (pointer: coarse) and (max-height: 500px)");
+const pixelBudget = safeMode ? 450_000 : compact ? 1_350_000 : 3_500_000;
+const maxRatio = () => Math.min(devicePixelRatio, safeMode ? 1 : 2, Math.sqrt(pixelBudget / (innerWidth * innerHeight)));
+let ratio = compact ? maxRatio() : Math.min(1.5, maxRatio());
 renderer.setPixelRatio(ratio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const scene = new THREE.Scene();
@@ -65,7 +66,7 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.55, 0.9);
 composer.addPass(new RenderPass(scene, camera));
 const atmo = new AtmospherePass(camera, sky, U.uFogD);
 composer.addPass(atmo);
-if (!safeMode) composer.addPass(bloom);
+if (!compact) composer.addPass(bloom);
 composer.addPass(gradePass());
 let station: ReturnType<typeof tv> | null = null;
 function shift() {
@@ -73,7 +74,7 @@ function shift() {
   camera.setViewOffset(innerWidth, innerHeight, wide ? -innerWidth * 0.22 : 0, wide ? 0 : innerHeight * 0.24, innerWidth, innerHeight);
 }
 function resize() {
-  ratio = Math.min(ratio, maxRatio());
+  ratio = compact ? maxRatio() : Math.min(ratio, maxRatio());
   renderer.setPixelRatio(ratio);
   renderer.setSize(innerWidth, innerHeight, false);
   composer.setPixelRatio(ratio);
@@ -184,6 +185,7 @@ function light() {
   if (document.activeElement !== $("doy")) $<HTMLInputElement>("doy").value = String(p.doy);
   const [rise, set] = sunriseSunset(t, p), ms = t.getTime(), away = offset !== 0 || wxMode !== "live";
   const parts = [`${t.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" })}, ${clockOf(t)}`, wxMode !== "live" ? `${wxMode} (chosen)` : wxOk ? `${Math.round(live0.temp)}°F, ${live0.text}` : "weather unavailable", ms < rise ? `sunrise ${clockOf(rise)}` : `sunset ${clockOf(set)}`];
+  if (phone.matches) parts.splice(0, parts.length, clockOf(t), ...(wxMode !== "live" ? [wxMode] : wxOk ? [`${Math.round(live0.temp)}°F`] : []));
   if (away) parts.unshift("Not live"); $("back").hidden = !away;
   if (!loaded || opening.on && opening.live < 1) parts.splice(0, parts.length, opening.text);
   $("now").textContent = parts.join(" · ");
@@ -197,7 +199,9 @@ async function bin(name: string) {
 }
 
 const fleet = new Fleet(scene);
-const on = new Map<Kind | "bikes" | "lines" | "ships" | "cars", boolean>();
+type Layer = Kind | "bikes" | "lines" | "ships" | "cars" | "markers";
+const on = new Map<Layer, boolean>();
+on.set("markers", !compact);
 for (const k of Object.keys(KINDS) as Kind[]) on.set(k, true);
 on.set("bikes", true); on.set("lines", false); on.set("ships", true); on.set("cars", true);
 const ships = createShips({ autoPoll: q.get("feeds") !== "off" }); scene.add(ships.group);
@@ -283,12 +287,13 @@ function drawLabels() {
 }
 
 const buttons = new Map<string, { b: HTMLButtonElement; n: HTMLElement }>();
-function layerButton(key: Kind | "bikes" | "lines" | "ships" | "cars", label: string, color: string) {
+function layerButton(key: Layer, label: string, color: string) {
   const b = document.createElement("button"), n = document.createElement("b"), s = document.createElement("span");
-  n.style.background = color; n.textContent = key === "lines" || key === "cars" ? "" : "…"; s.textContent = label; b.append(n, s); b.ariaPressed = String(on.get(key)); b.ariaLabel = label;
+  n.style.background = color; n.textContent = key === "lines" || key === "cars" || key === "markers" ? "" : "…"; s.textContent = label; b.append(n, s); b.ariaPressed = String(on.get(key)); b.ariaLabel = label;
   b.onclick = () => { on.set(key, !on.get(key)); b.ariaPressed = String(on.get(key)); };
   buttons.set(key, { b, n }); $("layers").append(b);
 }
+layerButton("markers", "Distant transit dots", "#ef796a");
 for (const [k, v] of Object.entries(KINDS)) layerButton(k as Kind, k === "subway" || k === "jersey" ? `${v.label} (timetable)` : v.label, v.color);
 layerButton("ships", "Ships", "#4f7f8f"); layerButton("bikes", "Indego bikes", "#1a8787"); layerButton("lines", "Subway tunnels and lines", "#66707c"); if (!safeMode) layerButton("cars", "Street traffic (simulated)", "#9aa0a6");
 {
@@ -324,9 +329,10 @@ for (const [k, t] of [["live", "Live"], ["clear", "Clear"], ["cloud", "Cloudy"],
 $<HTMLInputElement>("hour").oninput = (e) => { offset += (+(e.target as HTMLInputElement).value - Math.floor(philly(now()).sec / 60)) * 6e4; };
 $<HTMLInputElement>("doy").oninput = (e) => { offset += (+(e.target as HTMLInputElement).value - philly(now()).doy) * 864e5; };
 
-const PANELS = { places: "views", layers: "layers", time: "time" } as const;
+const PANELS = { places: "views", layers: "layers", time: "time", more: "more" } as const;
 function panel(open: keyof typeof PANELS | null) {
   for (const [k, id] of Object.entries(PANELS)) { $(id).hidden = k !== open; $(`open-${k}`).ariaExpanded = String(k === open); }
+  if (phone.matches) $("hint").hidden = true;
   if (open === "places") finder.open();
 }
 for (const [k, id] of Object.entries(PANELS)) $(`open-${k}`).onclick = () => panel($(id).hidden ? (k as keyof typeof PANELS) : null);
@@ -364,7 +370,7 @@ function status() {
   const text = q.get("feeds") === "off" ? "" : bus === undefined ? (failures.has("surface") ? "SEPTA is not answering. Trying again." : "") : old >= 2 ? `SEPTA data is ${old} min old. Trying again.` : `${tally()} right now`;
   if (el.textContent !== text) el.textContent = text;
   el.className = old >= 2 ? "stale" : "";
-  const by = ships.credit().join(", "); if (by && !$("credit").textContent!.includes(by)) $("credit").textContent += ` Ships: ${by}.`;
+  const by = ships.credit().join(", "); if (by && !$("credit").textContent!.includes(by)) $("credit").append(` Ships: ${by}.`);
   if (follow) hint.hidden = true;
 }
 const owners = new Map<string, string>();
@@ -506,14 +512,37 @@ function every(name: string, ms: number, f: () => Promise<void>) {
 }
 
 const hint = $("hint"), touch = matchMedia("(pointer: coarse)").matches;
+// Move the original controls so their listeners, feed updates and state survive rotation.
+const extras = ["open-time", "surprise", "help", "live", "alert", "tonight"].map(id => {
+  const node = $(id), slot = document.createComment(id);
+  node.before(slot);
+  return { node, slot };
+});
+function layoutControls() {
+  panel(null);
+  document.body.classList.toggle("phone", phone.matches);
+  $("open-more").hidden = !phone.matches;
+  $("help").textContent = phone.matches ? "How to move" : "?";
+  $("open-time").textContent = phone.matches ? "Time and weather" : "Time";
+  for (const { node, slot } of extras) {
+    if (phone.matches) $("more").append(node); else slot.after(node);
+  }
+}
+layoutControls();
+phone.addEventListener("change", layoutControls);
+$("tonight").addEventListener("click", () => { if (phone.matches) panel(null); });
 $("hint-text").textContent = touch ? "One finger moves. Pinch to zoom. Two fingers turn and tilt. Tap a bus or train to ride it." : "Drag to move. Scroll to zoom. Right-drag to turn and tilt. Click a bus or train to ride it.";
 const seen = () => { hint.hidden = true; localStorage.setItem("hint", "seen"); };
-hint.hidden = !!station.on || localStorage.getItem("hint") === "seen"; $("hint-close").onclick = seen; $("help").onclick = () => { hint.hidden = !hint.hidden; };
+hint.hidden = phone.matches || !!station.on || localStorage.getItem("hint") === "seen";
+$("hint-close").onclick = seen;
+$("help").onclick = () => { if (phone.matches) panel(null); hint.hidden = !hint.hidden; };
 const steer = navigation(camera, controls, canvas, () => { flight = null; panel(null); });
 let last = performance.now(), lit = 0, nextLook = 0, frames = 0;
 let samples = 0, missed = 0, stable = 0;
 function tuneResolution(seconds: number) {
-  if (!loaded || seconds <= 0 || seconds > 0.1 || document.hidden) return;
+  // A 30 Hz Safari frame cap is not evidence of GPU overload. Keep the bounded
+  // phone framebuffer stable rather than repeatedly reallocating it down to 0.8x.
+  if (compact || !loaded || seconds <= 0 || seconds > 0.1 || document.hidden) return;
   if (seconds > 0.021) missed++;
   if (++samples < 60) return;
   // Drop a step on sustained missed refreshes, not on one shader compilation.
@@ -611,7 +640,9 @@ async function start() {
   bakeCityMap(renderer, geo.flats, trees, lamps, rivers.flats);
   atmo.uniforms.uHaze!.value = 0.000012;
   photo = city; scene.add(city.group);
-  $("credit").textContent = `Imagery: ${city.credits.replace(/\.$/, "")}. ${$("credit").textContent}`;
+  const imagery = `Imagery: ${city.credits.replace(/\.$/, "")}.`;
+  $("credit").dataset.imagery = imagery;
+  $("credit").prepend(`${imagery} `);
   await loadRoutes().then(async (r) => {
     await loadRoads(r);
     live = new Live(r); addLines(live);

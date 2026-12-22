@@ -7,9 +7,9 @@ export type Tile = { id: number; parts: TilePart[]; origin: [number, number, num
 
 const STACK = 24;
 const sheet = new OffscreenCanvas(512, 512), pen = sheet.getContext("2d", { willReadFrequently: true })!;
-function pixels(m: ImageBitmap, edge: number) {
-  const scale = edge ? Math.min(1, edge / Math.max(m.width, m.height)) : 1;
-  const width = Math.max(1, Math.round(m.width * scale)), height = Math.max(1, Math.round(m.height * scale));
+function pixels(m: ImageBitmap, pixelLimit: number) {
+  const scale = pixelLimit ? Math.min(1, Math.sqrt(pixelLimit / (m.width * m.height))) : 1;
+  const width = Math.max(1, Math.floor(m.width * scale)), height = Math.max(1, Math.floor(m.height * scale));
   try {
     if (sheet.width < width) sheet.width = width;
     if (sheet.height < height) sheet.height = height;
@@ -17,8 +17,8 @@ function pixels(m: ImageBitmap, edge: number) {
     return { width, height, pixels: new Uint8Array(pen.getImageData(0, 0, width, height).data.buffer) };
   } finally { m.close(); }
 }
-self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; directory: string; edge: number }>) => {
-  const { id, pack, directory, edge } = e.data;
+self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; directory: string; pixelLimit: number }>) => {
+  const { id, pack, directory, pixelLimit } = e.data;
   try {
     const load = async (suffix: string) => {
       const url = `/photo/${directory}/${pack.file}${suffix}`;
@@ -43,13 +43,13 @@ self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; directory: str
     const origin = lo.map((v, k) => (v + hi[k]!) / 2) as Tile["origin"], scale = Math.max(...lo.map((v, k) => hi[k]! - v)) / 65000;
     // Limit open bitmaps even on the largest packs (over 1,000 JPEGs).
     const images: { width: number; height: number; pixels: Uint8Array }[] = [];
-    const batchSize = edge ? 2 : 12;
+    const batchSize = pixelLimit ? 2 : 12;
     for (let start = 0; start < pack.records.length; start += batchSize) {
       const batch = pack.records.slice(start, start + batchSize);
       images.push(...await Promise.all(batch.map(async s => {
         const jpeg = new Blob([new Uint8Array(data, ...s.image)], { type: "image/jpeg" });
         const m = await createImageBitmap(jpeg, { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
-        return pixels(m, edge);
+        return pixels(m, pixelLimit);
       })));
     }
     const groups = new Map<string, number[]>();
