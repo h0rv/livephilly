@@ -14,11 +14,12 @@ function patch(m: Material, key: string, f: (s: WebGLProgramParametersWithUnifor
   m.customProgramCacheKey = () => key;
 }
 
-const mats = materialTextures();
+let mats: ReturnType<typeof materialTextures> | undefined;
 const GLSL_MAT = `uniform sampler2DArray uMat;
 vec4 mt(float layer,vec2 uv){ return texture(uMat,vec3(uv,layer)); }`;
 
 export function facadeMaterial() {
+  mats ??= materialTextures();
   const m = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0 });
   patch(m, "facade2", (s) => {
     s.uniforms.uMat = { value: mats };
@@ -135,6 +136,7 @@ export function facadeMaterial() {
 }
 
 export function groundMaterial(kind: number) {
+  mats ??= materialTextures();
   const m = new MeshLambertMaterial({ color: 0xffffff, polygonOffset: true, polygonOffsetFactor: kind === 4 ? 4 : -kind - 1, polygonOffsetUnits: kind === 4 ? 4 : -kind - 1, side: DoubleSide });
   patch(m, `ground${kind}`, (s) => {
     s.uniforms.uMat = { value: mats };

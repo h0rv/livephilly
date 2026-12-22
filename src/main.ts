@@ -1,6 +1,7 @@
 import "@fontsource-variable/archivo/wdth.css";
 import "./style.css";
 import { photoCity } from "./photo";
+import { compact, safeMode } from "./device";
 const root = import.meta.env.BASE_URL;
 import * as THREE from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
@@ -28,7 +29,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const q = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("scene");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-const maxRatio = () => Math.min(devicePixelRatio, 2, Math.max(1, Math.sqrt(3_500_000 / (innerWidth * innerHeight))));
+const pixelBudget = safeMode ? 450_000 : compact ? 900_000 : 3_500_000;
+const maxRatio = () => Math.min(devicePixelRatio, safeMode ? 1 : compact ? 1.5 : 2, Math.sqrt(pixelBudget / (innerWidth * innerHeight)));
 let ratio = Math.min(1.5, maxRatio());
 renderer.setPixelRatio(ratio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -44,7 +46,7 @@ const sun = new THREE.DirectionalLight(0xffffff, 3);
 const hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 1);
 scene.add(sun, sun.target, hemi);
 
-const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType) });
+const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: compact ? 0 : 4, depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType) });
 const composer = new EffectComposer(renderer, target);
 // Atmosphere and grade swap buffers twice. Only the scene needs MSAA and depth.
 composer.writeBuffer.samples = 0;
@@ -54,9 +56,10 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.55, 0.9);
 composer.addPass(new RenderPass(scene, camera));
 const atmo = new AtmospherePass(camera, sky, U.uFogD);
 composer.addPass(atmo);
-composer.addPass(bloom);
+if (!safeMode) composer.addPass(bloom);
 composer.addPass(gradePass());
 function resize() {
+  ratio = Math.min(ratio, maxRatio());
   renderer.setPixelRatio(ratio);
   renderer.setSize(innerWidth, innerHeight, false);
   composer.setPixelRatio(ratio);
@@ -545,4 +548,4 @@ async function start() {
 }
 start().catch((e) => { $("now").textContent = `The city could not load. ${e instanceof Error ? e.message : ""}`; });
 
-Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get prefetch() { return photo?.prefetch; }, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });
+Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get tileMemory() { return photo?.memory; }, get prefetch() { return photo?.prefetch; }, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });

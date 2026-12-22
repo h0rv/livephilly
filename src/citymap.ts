@@ -3,7 +3,9 @@ import type { GeoResult } from "./geo.worker";
 import { heightGrid } from "./ground";
 import { U } from "./materials";
 
-const SIDE = 10400, X = -121, Z = 1388, PX = 4096;
+import { compact, safeMode } from "./device";
+
+const SIDE = 10400, X = -121, Z = 1388, PX = safeMode ? 1024 : compact ? 2048 : 4096;
 export const CITYMAP_GLSL = `uniform sampler2D uMap,uHeights; uniform vec4 uHeightAt;
 vec2 mapUv(vec2 p){ return (p-vec2(${X},${Z}))/${SIDE}.+.5; }
 float above(vec3 p){ return p.y-texture2D(uHeights,(p.xz-uHeightAt.xy)*uHeightAt.zw).r; }`;

@@ -5,11 +5,16 @@ const TILE = 256, SPAN = 8, FINEST = 20, COARSEST = 13, LEVELS = FINEST - COARSE
 const SOURCE = "https://tiles.arcgis.com/tiles/fLeGjb7u4uXqeF9q/arcgis/rest/services/CityImagery_2025_3in/MapServer/tile";
 const CEILING = [260, 650, 1500, 3200, Infinity, Infinity, Infinity, Infinity];
 
-const texture = new DataArrayTexture(new Uint8Array(TILE * SPAN * TILE * SPAN * 4 * LEVELS), TILE * SPAN, TILE * SPAN, LEVELS);
-texture.format = RGBAFormat; texture.minFilter = texture.magFilter = LinearFilter; texture.wrapS = texture.wrapT = RepeatWrapping; texture.generateMipmaps = false; texture.needsUpdate = true;
+let texture: DataArrayTexture | undefined;
+function aerialTexture() {
+  if (texture) return texture;
+  texture = new DataArrayTexture(new Uint8Array(TILE * SPAN * TILE * SPAN * 4 * LEVELS), TILE * SPAN, TILE * SPAN, LEVELS);
+  texture.format = RGBAFormat; texture.minFilter = texture.magFilter = LinearFilter; texture.wrapS = texture.wrapT = RepeatWrapping; texture.generateMipmaps = false; texture.needsUpdate = true;
+  return texture;
+}
 
 export const AERIAL = {
-  uAerial: { value: texture },
+  uAerial: { get value() { return aerialTexture(); } },
   uAerialAt: { value: Array.from({ length: LEVELS }, () => new Vector4(-1e6, -1e6, 0, 0)) },
   uAerialMin: { value: Array.from({ length: LEVELS }, () => new Vector2()) },
 };
@@ -34,7 +39,7 @@ export class Aerial {
   private blank = new Texture(new OffscreenCanvas(TILE, TILE) as unknown as HTMLCanvasElement);
   loaded = 0;
   failed = 0;
-  constructor(private renderer: WebGLRenderer) { this.blank.flipY = false; this.blank.generateMipmaps = false; this.blank.needsUpdate = true; renderer.initTexture(texture); }
+  constructor(private renderer: WebGLRenderer) { this.blank.flipY = false; this.blank.generateMipmaps = false; this.blank.needsUpdate = true; renderer.initTexture(aerialTexture()); }
   get pending() { return this.queue.length + this.busy; }
 
   look(x: number, z: number, height: number) {
@@ -57,7 +62,7 @@ export class Aerial {
   }
   private put(t: Texture, slot: string) {
     const [l, i, j] = slot.split("/").map(Number) as [number, number, number];
-    this.renderer.copyTextureToTexture(t, texture, null, new Vector3(i * TILE, j * TILE, l));
+    this.renderer.copyTextureToTexture(t, aerialTexture(), null, new Vector3(i * TILE, j * TILE, l));
   }
   private pump() {
     while (this.busy < 10 && this.queue.length) {

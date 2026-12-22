@@ -4,12 +4,14 @@ import { SKY_GLSL } from "./sky";
 import { HASH, U } from "./materials";
 import type { Pack, Tile } from "./tile.worker";
 import { prefetchCity } from "./tileCache";
+import { compact, safeMode } from "./device";
+import { MiB, selectTiles, textureEdge, tileBytes } from "./mobileTiles";
 
 const TIERS = ["far", "near", "fine", "ultra"] as const, REACH = [Infinity, 1500, 560, 190];
 type Spec = { key: string; ring?: boolean } & { [K in (typeof TIERS)[number]]?: Pack | null };
 type Index = { directory?: string; ground: number; credits: string[]; chunks: Spec[] };
 type Shown = { tier: number; group: Group; fade: { value: number }; free(): void };
-type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean; box: Box3; seen: number; retry: number; errors: number };
+type Chunk = { spec: Spec; bounds: Pack["bounds"]; have: Shown[]; busy: boolean; box: Box3; reserved: number; seen: number; retry: number; errors: number };
 
 const gap = (b: Pack["bounds"], x: number, z: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
 
@@ -84,15 +86,20 @@ export async function photoCity(renderer: WebGLRenderer) {
     }
     // A margin starts loading adjacent blocks before they enter the viewport.
     box.expandByVector(new Vector3(150, 0, 150));
-    return { spec, bounds, box, have: [], busy: false, seen: 0, retry: 0, errors: 0 };
+    return { spec, bounds, box, have: [], busy: false, reserved: 0, seen: 0, retry: 0, errors: 0 };
   });
   const frustum = new Frustum(), viewProjection = new Matrix4();
   let preload: ReturnType<typeof prefetchCity> | undefined;
-  const workers = Array.from({ length: Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
+  const memory = compact ? { limit: (safeMode ? 32 : 96) * MiB, reserved: 0, peak: 0 } : null;
+  const workers = Array.from({ length: compact ? (safeMode ? 1 : 2) : Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
   const waiting = new Map<number, (t: Tile) => void>(), jobs: { run(): void; cost: number }[] = [];
   for (const w of workers) w.onmessage = (e: MessageEvent<Tile>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
   let next = 0, busy = 0, detailed = 0, first = true;
-  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city" }); });
+  const read = (pack: Pack, tier: number) => new Promise<Tile>((ok) => {
+    const id = next++;
+    waiting.set(id, ok);
+    workers[id % workers.length]!.postMessage({ id, pack, directory: index.directory ?? "city", edge: compact ? textureEdge(tier) : 0 });
+  });
   const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
   const see = new Vector4();
   const store = [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4], [gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE], [gl.UNPACK_ROW_LENGTH, 0]] as const;
@@ -100,7 +107,7 @@ export async function photoCity(renderer: WebGLRenderer) {
   const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
 
   async function build(pack: Pack, tier: number): Promise<Shown> {
-    const tile = await read(pack);
+    const tile = await read(pack, tier);
     if (tile.error) throw new Error(tile.error);
     const g = new Group(), fade = { value: 0 }, textures: WebGLTexture[] = [], meshes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
     for (const p of tile.parts) {
@@ -135,7 +142,7 @@ export async function photoCity(renderer: WebGLRenderer) {
   }
   function look(camera: PerspectiveCamera, focus: Vector3, destination: Vector3 | undefined, ahead?: { x: number; z: number }) {
     const eye = camera.position, now = performance.now();
-    if (!preload && index.directory === "packed") {
+    if (!compact && !preload && index.directory === "packed") {
       const distance = (p: Pack) => gap(p.bounds, focus.x, focus.z);
       preload = prefetchCity(TIERS.map(tier => chunks.flatMap(({ spec }) => spec[tier] ? [spec[tier]] : [])
         .sort((a, b) => distance(a) - distance(b))), distance);
@@ -144,9 +151,11 @@ export async function photoCity(renderer: WebGLRenderer) {
     frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const want: { c: Chunk; tier: number; rank: number }[] = [];
     const horizon: Chunk[] = [];
+    const mobileView: { c: Chunk; rank: number; far: number; near: number }[] = [];
     for (const c of chunks) {
       const arrival = destination ? gap(c.bounds, destination.x, destination.z) : Infinity;
       if (!frustum.intersectsBox(c.box) && arrival > 300) {
+        if (compact) continue;
         // Retain the outer skyline in every direction. Keep recently seen base
         // meshes longer than fine detail so a quick turn does not restart decoding.
         if (c.spec.ring) {
@@ -159,9 +168,7 @@ export async function photoCity(renderer: WebGLRenderer) {
         continue;
       }
       c.seen = now;
-      if (c.busy || c.retry > now) continue;
-      // Prefetch the destination's base mesh, not street detail for a passing camera.
-      if (destination && c.have.length) continue;
+      if (!compact && (c.busy || c.retry > now || (destination && c.have.length))) continue;
       const distance = Math.hypot(gap(c.bounds, eye.x, eye.z), Math.max(0, eye.y - 40));
       // A building under the crosshairs can be much farther away than the
       // pavement below the camera. Favor it without pulling in street detail.
@@ -170,6 +177,13 @@ export async function photoCity(renderer: WebGLRenderer) {
       const tier = pick(c, d), base = c.spec.far ? 0 : tier;
       const mx = (c.bounds[0] + c.bounds[2]) / 2 - eye.x, mz = (c.bounds[1] + c.bounds[3]) / 2 - eye.z;
       const behind = ahead && gap(c.bounds, eye.x, eye.z) > 0 && mx * ahead.x + mz * ahead.z < 0.35 * Math.hypot(mx, mz) ? 600 : 0;
+      if (compact) {
+        if (!c.spec.far) continue;
+        const near = !safeMode && !destination && d < 850 && c.spec.near;
+        mobileView.push({ c, rank: Math.min(d + behind, center + 250, arrival + 200),
+          far: tileBytes(c.spec.far, 0), near: near ? tileBytes(near, 1) : 0 });
+        continue;
+      }
       const shown = c.have.at(-1);
       if (!shown) {
         want.push({ c, tier: base, rank: Math.min(d + behind, center + 250, arrival + 200, c.spec.ring ? 2400 : 4200) });
@@ -183,22 +197,46 @@ export async function photoCity(renderer: WebGLRenderer) {
         }
       }
     }
+    if (memory) {
+      const selected = selectTiles(mobileView, memory.limit);
+      const keep = new Set<Chunk>();
+      for (const [{ c, rank }, tier] of selected) {
+        if (c.have[0]?.tier === tier) keep.add(c);
+        else if (!c.busy && c.retry <= now) want.push({ c, tier, rank });
+      }
+      // Release the previous view before starting replacements. In-flight jobs
+      // keep their reservation until they finish, even after the camera moves.
+      for (const c of chunks) if (!c.busy && c.reserved && !keep.has(c)) {
+        c.have.pop()?.free();
+        memory.reserved -= c.reserved;
+        c.reserved = 0;
+      }
+    }
     want.sort((a, b) => a.rank - b.rank);
     const pending = want.length;
     preload?.prioritizeView(!!(destination || pending || busy));
     if (!pending && !destination) for (const c of horizon) want.push({ c, tier: 0, rank: Infinity });
-    const capacity = destination ? 4 : !pending ? 2 : first ? workers.length * 3 : workers.length * 2;
+    const capacity = compact ? workers.length : destination ? 4 : !pending ? 2 : first ? workers.length * 3 : workers.length * 2;
     for (const { c, tier } of want) {
       if (busy >= capacity) break;
       // Large texture packs must not occupy every slot while base tiles are missing.
-      if (tier > 0 && detailed >= 3) continue;
+      if (tier > 0 && detailed >= (compact ? 1 : 3)) continue;
+      const pack = c.spec[TIERS[tier]!]!;
+      if (memory) {
+        const bytes = tileBytes(pack, tier);
+        if (memory.reserved + bytes > memory.limit) continue;
+        c.reserved = bytes;
+        memory.reserved += bytes;
+        memory.peak = Math.max(memory.peak, memory.reserved);
+      }
       if (tier > 0) detailed++;
       c.busy = true; busy++;
-      void build(c.spec[TIERS[tier]!]!, tier).then((s) => {
+      void build(pack, tier).then((s) => {
         c.errors = 0;
         const old = c.have.at(-1); c.have.push(s);
         if (old) swap(c, old, s); else { s.fade.value = 1; c.busy = false; }
       }).catch((e: unknown) => {
+        if (memory) { memory.reserved -= c.reserved; c.reserved = 0; }
         c.retry = performance.now() + Math.min(30000, 1000 * 2 ** c.errors++);
         console.warn("photo", e); c.busy = false;
       }).finally(() => { busy--; if (tier > 0) detailed--; });
@@ -219,5 +257,5 @@ export async function photoCity(renderer: WebGLRenderer) {
     while (jobs.length && performance.now() - t0 < budget) { const j = jobs[0]!; if (j.cost > room) break; room -= j.cost; jobs.shift(); j.run(); }
   }
   const tiers = (x: number, z: number, r: number) => chunks.filter((c) => gap(c.bounds, x, z) < r).map((c) => `${c.have.at(-1)?.tier ?? "-"}/${pick(c, gap(c.bounds, x, z))}`).join(" ");
-  return { tiers, group, get prefetch() { return preload?.stats; }, credits: index.credits.join(", "), look, step, see };
+  return { tiers, group, memory, get prefetch() { return preload?.stats; }, credits: index.credits.join(", "), look, step, see };
 }
