@@ -1,5 +1,5 @@
 type Span = [offset: number, count: number];
-export type Pack = { file: string; bounds: [number, number, number, number]; bytes: number; records: { pos: Span; uv: Span; index: Span; image: Span }[] };
+export type Pack = { file: string; parts?: number; bounds: [number, number, number, number]; bytes: number; records: { pos: Span; uv: Span; index: Span; image: Span }[] };
 export type TilePart = { w: number; h: number; images: Uint8Array[]; position: Int16Array; uv: Uint16Array; index: Uint32Array };
 export type Tile = { id: number; parts: TilePart[]; origin: [number, number, number]; scale: number; radius: number; center: [number, number, number]; error?: string };
 
@@ -11,12 +11,19 @@ function pixels(m: ImageBitmap) {
   const d = pen.getImageData(0, 0, m.width, m.height).data; m.close();
   return new Uint8Array(d.buffer);
 }
-self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack; file?: File }>) => {
+self.onmessage = async (e: MessageEvent<{ id: number; pack: Pack }>) => {
   const { id, pack } = e.data;
   try {
-    const r = e.data.file ? new Response(e.data.file) : await fetch(`/photo/city/${pack.file}`);
-    if (!r.ok) throw new Error(`tile ${r.status}`);
-    const data = await r.arrayBuffer(), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    const load = async (suffix: string) => {
+      const r = await fetch(`/photo/city/${pack.file}${suffix}`);
+      if (!r.ok) throw new Error(`${pack.file}${suffix}: ${r.status}`);
+      return r.arrayBuffer();
+    };
+    const data = pack.parts
+      ? await new Blob(await Promise.all(Array.from({ length: pack.parts }, (_, i) => load(`.${i}`)))).arrayBuffer()
+      : await load("");
+    if (data.byteLength !== pack.bytes) throw new Error(`Incomplete tile: ${pack.file}`);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const s of pack.records) { const p = new Float32Array(data, ...s.pos); for (let i = 0; i < p.length; i++) { const k = i % 3; if (p[i]! < lo[k]!) lo[k] = p[i]!; if (p[i]! > hi[k]!) hi[k] = p[i]!; } }
     const origin = lo.map((v, k) => (v + hi[k]!) / 2) as Tile["origin"], scale = Math.max(...lo.map((v, k) => hi[k]! - v)) / 65000;
     const images = await Promise.all(pack.records.map((s) => createImageBitmap(new Blob([new Uint8Array(data, ...s.image)], { type: "image/jpeg" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" })));

@@ -7,7 +7,6 @@ BBOX = (-75.215, 39.895, -75.125, 39.985)
 PAGE = 2000
 RAW = Path(__file__).parent.parent / "data" / "raw"
 LAYERS = {
-    "buildings": ("LI_BUILDING_FOOTPRINTS/FeatureServer/0", "objectid,address,building_name,base_elevation,approx_hgt,max_hgt", "objectid"),
     "trees": ("ppr_tree_inventory_2025/FeatureServer/0", "objectid,tree_name,tree_dbh", "objectid"),
     "poles": ("Street_Poles/FeatureServer/0", "objectid,type,nlumin,height", "objectid"),
     "streets": ("Street_Centerline/FeatureServer/0", "seg_id,st_name,st_type,class,oneway", "seg_id"),
@@ -15,17 +14,13 @@ LAYERS = {
     "parks": ("PPR_Parks/FeatureServer/0", "FID,PUBLIC_NAM", "FID"),
     "rail": ("Rail/FeatureServer/0", "objectid,fcode", "objectid"),
 }
-OVERPASS = "https://overpass-api.de/api/interpreter"
-OSM = {
-    "camden": '(way["building"](39.900,-75.140,39.985,-75.100);way["man_made"="pier"](39.88,-75.18,39.99,-75.10);relation["man_made"="pier"](39.88,-75.18,39.99,-75.10););out geom;',
-    "osm_parts": 'way["building:part"]({b});out geom;',
-    "osm_water": '(way["natural"="water"]({b});relation["natural"="water"]({b}););out geom;',
-}
+TIGER = "https://www2.census.gov/geo/tiger/TIGER2024/AREAWATER"
+WATER = {"phl": "42101", "camden": "34007"}
 
-def get(url, data=None, tries=3, timeout=45):
+def get(url, tries=3, timeout=45):
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, data=data, headers={"User-Agent": "city-map-build/0.1"})
+            req = urllib.request.Request(url, headers={"User-Agent": "city-map-build/0.1"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
         except Exception:
@@ -55,17 +50,17 @@ def city(pool, name):
     out.write_text(json.dumps(feats))
     return f"{name}: {n}"
 
-def osm(name):
-    out = RAW / f"{name}.json"
-    if out.exists():
-        return f"{name}: cached"
-    b = f"{BBOX[1]},{BBOX[0]},{BBOX[3]},{BBOX[2]}"
-    q = "[out:json][timeout:70];" + OSM[name].format(b=b)
-    d = get(OVERPASS, urllib.parse.urlencode({"data": q}).encode(), tries=1, timeout=75)
-    if "remark" in d:
-        raise RuntimeError(f"{name}: {d['remark']}")
-    out.write_text(json.dumps(d["elements"]))
-    return f"{name}: {len(d['elements'])}"
+def water(name: str) -> str:
+    out = RAW.parent / f"{name}-water.zip"
+    if zipfile.is_zipfile(out):
+        return f"{out.name}: cached"
+    url = f"{TIGER}/tl_2024_{WATER[name]}_areawater.zip"
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = response.read()
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise ValueError(f"Invalid water archive: {url}")
+    out.write_bytes(data)
+    return f"{out.name}: done"
 
 def gtfs():
     if (RAW / "gtfs").exists():
@@ -79,8 +74,11 @@ def gtfs():
 
 def main():
     failed = False
-    with ThreadPoolExecutor(8) as pages, ThreadPoolExecutor(7) as layers, ThreadPoolExecutor(2) as o:
-        jobs = {n: layers.submit(city, pages, n) for n in LAYERS} | {n: o.submit(osm, n) for n in OSM} | {"gtfs": layers.submit(gtfs)}
+    RAW.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(8) as pages, ThreadPoolExecutor(7) as layers:
+        jobs = {n: layers.submit(city, pages, n) for n in LAYERS}
+        jobs.update({n: layers.submit(water, n) for n in WATER})
+        jobs["gtfs"] = layers.submit(gtfs)
         for n, j in jobs.items():
             try:
                 print(j.result(), flush=True)
@@ -89,4 +87,5 @@ def main():
                 print("FAILED", n, e, flush=True)
     sys.exit(failed)
 
-main()
+if __name__ == "__main__":
+    main()

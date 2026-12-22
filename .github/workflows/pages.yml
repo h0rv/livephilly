@@ -18,18 +18,8 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - run: bun run pages
-        env:
-          VITE_GOOGLE_TILES_KEY: ${{ vars.VITE_GOOGLE_TILES_KEY }}
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: pages
       - uses: actions/deploy-pages@v4
         id: deploy

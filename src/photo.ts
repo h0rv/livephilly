@@ -69,22 +69,16 @@ const fragmentShader = `precision highp sampler2DArray; uniform sampler2DArray u
       gl_FragColor=vec4(c,1.);
   }`;
 
-export async function photoCity(renderer: WebGLRenderer, files?: Map<string, File>) {
-  const head = files ? new Response(files.get("city.json"), { headers: { "Content-Type": "application/json" } }) : await fetch("/photo/city.json");
-  if (!head.ok || !head.headers.get("content-type")?.includes("json")) return null;
+export async function photoCity(renderer: WebGLRenderer) {
+  const head = await fetch("/photo/city.json");
+  if (!head.ok || !head.headers.get("content-type")?.includes("json")) throw new Error("Missing photo/city.json");
   const index = (await head.json()) as Index, group = new Group(), gl = renderer.getContext() as WebGL2RenderingContext;
-  if (files) {
-    for (const chunk of index.chunks) for (const tier of TIERS) {
-      const pack = chunk[tier];
-      if (pack && files.get(`city/${pack.file}`)?.size !== pack.bytes) throw new Error(`Missing or incomplete tile: ${pack.file}`);
-    }
-  }
   const chunks: Chunk[] = index.chunks.filter((spec) => spec.far ?? spec.near).map((spec) => ({ spec, bounds: (spec.near ?? spec.far)!.bounds, have: [], busy: false }));
   const workers = Array.from({ length: Math.min(5, Math.max(2, navigator.hardwareConcurrency - 3)) }, () => new Worker(new URL("./tile.worker.ts", import.meta.url), { type: "module" }));
   const waiting = new Map<number, (t: Tile) => void>(), jobs: { run(): void; cost: number }[] = [];
   for (const w of workers) w.onmessage = (e: MessageEvent<Tile>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
   let next = 0, busy = 0, first = true;
-  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack, file: files?.get(`city/${pack.file}`) }); });
+  const read = (pack: Pack) => new Promise<Tile>((ok) => { const id = next++; waiting.set(id, ok); workers[id % workers.length]!.postMessage({ id, pack }); });
   const job = (f: () => void, cost = 0) => new Promise<void>((ok) => { jobs.push({ run() { f(); ok(); }, cost }); });
   const see = new Vector4();
   const store = [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4], [gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE], [gl.UNPACK_ROW_LENGTH, 0]] as const;

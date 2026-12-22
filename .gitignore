@@ -2,8 +2,9 @@ node_modules
 dist
 /data/
 /public/data/*.bin
-!/public/data/terrain.bin
-!/public/data/roads.bin
+!/public/data/ground.bin
+!/public/data/trees.bin
+!/public/data/lamps.bin
 /public/photo/
 .wrangler/
 __pycache__/

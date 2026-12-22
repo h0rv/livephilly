@@ -16,24 +16,23 @@ const localPhoto: Plugin = {
     });
   },
 };
-// A local checkout may also contain private imagery and City model files.
-const pagesAssets: Plugin = {
-  name: "pages-assets",
+// Export only the masks and transit data used by the saved city.
+const cityAssets: Plugin = {
+  name: "city-assets",
   apply: "build",
   generateBundle() {
     for (const fileName of [
-      "data/routes.json", "data/subway.json", "data/region.json", "data/roads.bin", "data/terrain.bin",
-      "osm/buildings.bin", "osm/ground.bin",
-      "draco/draco_decoder.js", "draco/draco_decoder.wasm", "draco/draco_wasm_wrapper.js",
+      "data/routes.json", "data/subway.json", "data/region.json",
+      "data/ground.bin", "data/trees.bin", "data/lamps.bin",
     ]) {
       this.emitFile({ type: "asset", fileName, source: readFileSync(`public/${fileName}`) });
     }
   },
 };
-export default defineConfig(({ mode }) => ({
-  plugins: [localPhoto, mode === "pages" && pagesAssets],
-  build: { copyPublicDir: mode !== "pages" },
+export default defineConfig({
+  plugins: [localPhoto, cityAssets],
+  build: { copyPublicDir: false },
   server: { port: 5190, strictPort: true, proxy },
   preview: { port: 4190, proxy },
   worker: { format: "es" },
-}));
+});

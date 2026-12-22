@@ -3,14 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "data": "python3 pipeline/fetch.py && python3 pipeline/fetch_opa.py && cd pipeline && uv run --no-project --with shapely --with numpy python build.py && uv run --no-project --with shapely --with numpy python region.py",
+    "data": "python3 pipeline/fetch.py && cd pipeline && uv run --no-project --with shapely --with pyshp python build.py && uv run --no-project --with shapely --with numpy python region.py",
     "dev": "vite",
     "check": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
-    "pages": "tsc --noEmit && vite build --mode pages --base /livephilly/"
+    "build": "tsc --noEmit && vite build && node pipeline/export.mjs",
+    "deploy": "bun run build && bunx wrangler@4.162.0 deploy"
   },
   "dependencies": {
-    "3d-tiles-renderer": "0.5.5",
     "@fontsource-variable/archivo": "^5.3.1",
     "three": "0.187.0"
   },

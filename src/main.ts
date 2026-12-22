@@ -1,7 +1,6 @@
 import "@fontsource-variable/archivo/wdth.css";
 import "./style.css";
-import { choosePhotoFolder, withFileUrl } from "./localPhoto";
-const pages = import.meta.env.MODE === "pages";
+import { photoCity } from "./photo";
 const root = import.meta.env.BASE_URL;
 import * as THREE from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
@@ -9,16 +8,13 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { benFranklinBridge } from "./bridge";
 import { Fleet, height, KINDS } from "./fleet";
 import type { GeoResult } from "./geo.worker";
 import { Live, loadRoads, pose, loadRoutes, Subway, toXZ, type Kind, under } from "./live";
-import { bakeShore, facadeMaterial, groundMaterial, meshMaterial, treeMaterial, U, waterMaterial } from "./materials";
+import { groundMaterial, U } from "./materials";
 import { initTonight } from "./tonight";
-import { Aerial } from "./aerial";
 import { Airport } from "./airport";
-import { bendGround, lift, loadGround } from "./ground";
+import { lift, loadGround } from "./ground";
 import { bakeCityMap } from "./citymap";
 import { createShips, type ShipItem } from "./ships";
 import { dots } from "./dots";
@@ -113,7 +109,7 @@ async function pollWeather() {
   const d = await (await fetch("https://api.open-meteo.com/v1/forecast?latitude=39.95&longitude=-75.16&temperature_unit=fahrenheit&wind_speed_unit=mph&current=temperature_2m,cloud_cover,rain,showers,snowfall,snow_depth,visibility,wind_speed_10m,weather_code")).json() as { current: Record<string, number> };
   const c = d.current, code = c.weather_code!;
   Object.assign(live0, { cloud: c.cloud_cover! / 100, rain: Math.min(1, (c.rain! + c.showers!) / 1.2), snow: Math.min(1, c.snowfall! / 0.4), cover: c.snow_depth! > 0.02 ? 1 : 0, fog: Math.max(0, 1 - c.visibility! / 12000), wind: c.wind_speed_10m!, temp: c.temperature_2m!, text: CODE.find(([k]) => code <= k)?.[1] ?? "" });
-  wxOk = true; dirty = true;
+  wxOk = true;
 }
 
 let offset = q.get("t") ? new Date(q.get("t")!).getTime() - Date.now() : 0;
@@ -138,8 +134,8 @@ function sunriseSunset(t: Date, p: ReturnType<typeof philly>) {
 const clockOf = (t: Date | number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 
 const bump = (x: number, a: number, b: number, c: number, d: number) => THREE.MathUtils.smoothstep(x, a, b) * (1 - THREE.MathUtils.smoothstep(x, c, d));
-const sunV = new THREE.Vector3(), lightDir = new THREE.Vector3(), shadowAt = new THREE.Vector4(1e9), shadowDir = new THREE.Vector3();
-let dirty = true, lampMat: THREE.ShaderMaterial | null = null, bulbs: THREE.Points | null = null;
+const sunV = new THREE.Vector3();
+
 const ss = THREE.MathUtils.smoothstep;
 
 function light() {
@@ -149,8 +145,6 @@ function light() {
   if (sky.setState({ sun: sunV, moon, cloud: w.cloud, fog: w.fog, night, glow: p.hour >= 5 && p.hour < 23 ? 1 : 0.7 })) scene.environment = sky.environment;
   const { zenith: zen, horizon: hor, mean, sunColor: tint } = sky.atmosphere;
   const day = ss(alt, -1.5, 8), moonLit = night * phase * Math.max(0, moon.y) * (1 - w.cloud), sunUp = alt > -1.2;
-  lightDir.copy(sunUp || moon.y < 0.05 ? sunV : moon);
-  if (lightDir.y < 0.05) { lightDir.y = 0.05; lightDir.normalize(); }
   sun.color.copy(sunUp ? tint : new THREE.Color("#9db8e8"));
   sun.intensity = sunUp ? (0.4 + 0.6 * day) * ss(alt, -1.2, 1.5) * 5 * (1 - 0.94 * ss(w.cloud, 0.3, 1)) * (1 - 0.8 * w.fog) : moonLit * 0.55;
   const level = Math.max(mean.r, mean.g, mean.b, 1e-4);
@@ -158,17 +152,16 @@ function light() {
   hemi.groundColor.copy(hor).multiplyScalar(1 / Math.max(hor.r, hor.g, hor.b, 1e-4)).lerp(new THREE.Color("#8d8375"), 0.5).multiplyScalar(0.7);
   hemi.intensity = 0.45 + 6.6 * level ** 0.85 * (1 + 0.55 * ss(w.cloud, 0.4, 1));
   renderer.toneMappingExposure = 1.1 + night * 0.25;
-  atmo.uniforms.uAO.value = photoOn ? 0.25 : 0.95 - 0.4 * night;
-  U.uNight.value = photoOn ? ss(-alt, 0, 7) : ss(-alt, -2.5, 6); U.uSkyCol.value.copy(hor).lerp(zen, 0.45); U.uSunDir.value.copy(sunV); U.uSunCol.value.copy(tint).multiplyScalar(day * (1 - w.cloud * 0.9)); U.uSunAz.value.copy(sky.uniforms.uSunAz.value); U.uWind.value.z = w.wind;
+  atmo.uniforms.uAO.value = 0.25;
+  U.uNight.value = ss(-alt, 0, 7); U.uSkyCol.value.copy(hor).lerp(zen, 0.45); U.uSunDir.value.copy(sunV); U.uSunCol.value.copy(tint).multiplyScalar(day * (1 - w.cloud * 0.9)); U.uSunAz.value.copy(sky.uniforms.uSunAz.value); U.uWind.value.z = w.wind;
   const hr = p.hour + p.minute / 60;
   U.uLit.value = hr < 5 ? 0.28 - 0.2 * ss(hr, 0, 2.5) : hr < 9 ? 0.08 + 0.55 * ss(hr, 5, 7) : hr < 22 ? 0.9 : 0.9 - 0.62 * ss(hr, 22, 24);
   U.uSnow.value = w.cover; U.uWet.value = w.rain;
   const d = p.doy;
   U.uLeaf.value = bump(d, 92, 122, 304, 338); U.uFall.value = ss(d, 278, 312); U.uBloom.value = bump(d, 84, 95, 106, 118); U.uGinkgo.value = bump(d, 300, 314, 328, 336);
-  U.uFogCol.value.copy(hor); U.uFogD.value = (photoOn ? 0.00008 : 0.0001) + w.fog * 0.0004;
+  U.uFogCol.value.copy(hor); U.uFogD.value = 0.00008 + w.fog * 0.0004;
   bloom.strength = 0.12 + night * 0.46; bloom.threshold = 1.15 - night * 0.4;
-  if (lampMat) lampMat.uniforms.uOn!.value = U.uNight.value;
-  if (bulbs) bulbs.visible = U.uNight.value > 0.15;
+
   $("clock").textContent = t.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
   $("day").textContent = t.toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" });
   if (document.activeElement !== $("hour")) $<HTMLInputElement>("hour").value = String(Math.floor(p.sec / 60));
@@ -180,103 +173,11 @@ function light() {
   $("now").textContent = parts.join(" · ");
 }
 
-function shadows() {
-  if (photoOn) return;
-  const dist = camera.position.distanceTo(controls.target), r = THREE.MathUtils.clamp(dist * 0.95, 260, 3600), c = controls.target;
-  if (!dirty && Math.hypot(c.x - shadowAt.x, c.z - shadowAt.z) < r * 0.16 && Math.abs(r / shadowAt.w - 1) < 0.22 && shadowDir.angleTo(lightDir) < 0.006) return;
-  shadowAt.set(c.x, 0, c.z, r); shadowDir.copy(lightDir);
-  sun.target.position.set(c.x, 0, c.z); sun.position.copy(sun.target.position).addScaledVector(lightDir, 7000);
-  const s = sun.shadow.camera;
-  s.left = s.bottom = -r; s.right = s.top = r; s.near = 100; s.far = 14000; s.updateProjectionMatrix();
-  sun.shadow.normalBias = r / 900;
-  renderer.shadowMap.needsUpdate = true; dirty = false;
-}
-
-const bin = async (n: string) => { const r = await fetch(`${root}${pages ? "osm" : "data"}/${n}`); if (!r.ok) throw new Error(`${n}: ${r.status}`); return r.arrayBuffer(); };
 let loaded = false;
-
-function addGeo(g: GeoResult) {
-  const mat = facadeMaterial();
-  for (const c of g.chunks) {
-    const b = new THREE.BufferGeometry();
-    b.setAttribute("position", new THREE.BufferAttribute(c.position, 3));
-    b.setAttribute("normal", new THREE.BufferAttribute(c.normal, 4, true));
-    b.setAttribute("fac", new THREE.BufferAttribute(c.fac, 4));
-    b.setAttribute("edge", new THREE.BufferAttribute(c.edge, 4));
-    b.setIndex(new THREE.BufferAttribute(c.index, 1));
-    b.computeBoundingSphere();
-    const m = new THREE.Mesh(b, mat);
-    m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false;
-    scene.add(m);
-  }
-  for (const f of g.flats) {
-    const b = new THREE.BufferGeometry();
-    b.setAttribute("position", new THREE.BufferAttribute(f.position, 3));
-    b.setIndex(new THREE.BufferAttribute(f.index, 1));
-    b.computeVertexNormals();
-    const m = new THREE.Mesh(b, f.kind === 2 ? waterMaterial() : groundMaterial(f.kind));
-    if (f.kind === 2) { bakeShore(renderer, b); ships.setWater(f.position, f.index); }
-    m.receiveShadow = f.kind !== 2; m.renderOrder = f.kind === 2 ? 1 : 2;
-    scene.add(m);
-  }
-}
-
-function addTrees(buf: ArrayBuffer) {
-  const d = new Int16Array(buf), n = d.length / 3, cells = new Map<string, number[]>();
-  for (let i = 0; i < n; i++) { const k = `${Math.floor(d[3 * i]! / 4800)},${Math.floor(d[3 * i + 1]! / 4800)}`; (cells.get(k) ?? cells.set(k, []).get(k)!).push(i); }
-  const blob = (r: number, x: number, y: number, z: number) => new THREE.IcosahedronGeometry(r, 0).rotateY(x * 9 + z * 5).translate(x, y, z);
-  const crown = mergeGeometries([blob(0.78, 0, 0.12, 0), blob(0.58, 0.46, -0.2, 0.18), blob(0.56, -0.4, -0.16, 0.34), blob(0.55, -0.08, -0.24, -0.5), blob(0.5, 0.12, 0.55, 0.05)])!, pos = crown.attributes.position!;
-  for (let i = 0; i < pos.count; i++) { const v = new THREE.Vector3().fromBufferAttribute(pos, i), k = 0.86 + 0.24 * Math.abs(Math.sin(v.x * 7.1 + v.y * 5.3 + v.z * 9.7)); pos.setXYZ(i, v.x * k, v.y * k * 0.92, v.z * k); }
-  const nor = crown.attributes.normal!, seat = [[0, 0.12, 0], [0.46, -0.2, 0.18], [-0.4, -0.16, 0.34], [-0.08, -0.24, -0.5], [0.12, 0.55, 0.05]].map((c) => new THREE.Vector3(...(c as [number, number, number])));
-  for (let i = 0; i < pos.count; i++) { const v = new THREE.Vector3().fromBufferAttribute(pos, i), c = seat[Math.floor(i / 60)]!, n = v.clone().sub(c).normalize().multiplyScalar(0.6).add(v.normalize().multiplyScalar(0.5)).normalize(); nor.setXYZ(i, n.x, n.y, n.z); }
-  crown.translate(0, 1.55, 0);
-  const stem = new THREE.CylinderGeometry(0.07, 0.1, 1, 5, 1, true).toNonIndexed(); stem.translate(0, 0.5, 0);
-  crown.setAttribute("trunk", new THREE.Float32BufferAttribute(new Float32Array(crown.attributes.position!.count), 1));
-  stem.setAttribute("trunk", new THREE.Float32BufferAttribute(new Float32Array(stem.attributes.position!.count).fill(1), 1));
-  const base = mergeGeometries([crown, stem])!, mat = treeMaterial(), m4 = new THREE.Matrix4(), qt = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  for (const ids of cells.values()) {
-    const g = base.clone(), kinds = new Float32Array(ids.length), im = new THREE.InstancedMesh(g, mat, ids.length);
-    ids.forEach((i, k) => {
-      const a = d[3 * i + 2]!, dbh = a & 255, r = THREE.MathUtils.clamp(1.1 + dbh * 0.17, 1.3, 7);
-      kinds[k] = a >> 8;
-      m4.compose(new THREE.Vector3(d[3 * i]! * 0.25, 0.3, d[3 * i + 1]! * 0.25), qt.setFromAxisAngle(up, (i * 2.399) % 6.283), new THREE.Vector3(r, r * ((a >> 8) === 1 ? 1.7 : 1.15), r));
-      im.setMatrixAt(k, m4);
-    });
-    g.setAttribute("kind", new THREE.InstancedBufferAttribute(kinds, 1));
-    im.castShadow = im.receiveShadow = true; im.computeBoundingSphere();
-    scene.add(im);
-  }
-}
-
-function addLamps(buf: ArrayBuffer) {
-  const d = new Int16Array(buf), n = d.length / 3, pools = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) pools.set([d[3 * i]! * 0.25, d[3 * i + 2]! * 0.1, d[3 * i + 1]! * 0.25], 3 * i);
-  const pool = new THREE.InstancedBufferGeometry();
-  pool.setAttribute("position", new THREE.Float32BufferAttribute([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1], 3));
-  pool.setIndex([0, 2, 1, 0, 3, 2]);
-  pool.setAttribute("at", new THREE.InstancedBufferAttribute(pools, 3));
-  lampMat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uOn: { value: 0 }, uFogD: U.uFogD }, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8, side: THREE.DoubleSide,
-    vertexShader: `attribute vec3 at; varying vec2 vP; varying float vA; uniform float uOn,uFogD; void main(){ vP=position.xz; vec4 v=viewMatrix*vec4(at.x+position.x*15.,.8,at.z+position.z*15.,1.); float d=length(v.xyz); vA=uOn*exp(-d*d*uFogD*uFogD); gl_Position=uOn<.01?vec4(2.,2.,2.,1.):projectionMatrix*v; }`,
-    fragmentShader: `varying vec2 vP; varying float vA; void main(){ float r=length(vP); gl_FragColor=vec4(vec3(1.,.66,.36)*pow(max(1.-r,0.),1.8)*.42*vA,1.); }`,
-  });
-  const pm = new THREE.Mesh(pool, lampMat); pm.frustumCulled = false; pm.renderOrder = 5;
-  const pg = new THREE.BufferGeometry(); pg.setAttribute("position", new THREE.BufferAttribute(pools, 3));
-  const heads = new THREE.Points(pg, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uOn: lampMat.uniforms.uOn!, uFogD: U.uFogD, uH: { value: 1 } },
-    vertexShader: `uniform float uOn,uFogD,uH; varying float vA; void main(){ vec4 v=viewMatrix*vec4(position,1.); float d=length(v.xyz); vA=uOn*exp(-d*d*uFogD*uFogD)*clamp(1400./d,.25,1.); gl_PointSize=clamp(uH*2.6/d,1.4,22.); gl_Position=uOn<.01?vec4(2.,2.,2.,1.):projectionMatrix*v; }`,
-    fragmentShader: `varying float vA; void main(){ float r=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(vec3(1.,.78,.5)*pow(max(1.-r,0.),1.4)*1.7*vA,1.); }`,
-  }));
-  heads.frustumCulled = false; heads.renderOrder = 6;
-  heads.onBeforeRender = () => { (heads.material as THREE.ShaderMaterial).uniforms.uH!.value = innerHeight * ratio; };
-  scene.add(pm, heads);
-}
-
-function addCityHall(buf: ArrayBuffer) {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buf), 3)); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, meshMaterial("#c9bfa8", 0.16)); m.castShadow = m.receiveShadow = true;
-  scene.add(m);
+async function bin(name: string) {
+  const response = await fetch(`/data/${name}.bin`);
+  if (!response.ok) throw new Error(`${name}: ${response.status}`);
+  return response.arrayBuffer();
 }
 
 const fleet = new Fleet(scene);
@@ -368,11 +269,11 @@ function counts() {
 for (const [k, p] of Object.entries(PLACES)) { const b = document.createElement("button"); b.textContent = p.label; b.onclick = () => { fly(k); panel(null); }; $("views").append(b); }
 for (const [k, t] of [["live", "Live"], ["clear", "Clear"], ["cloud", "Cloudy"], ["rain", "Rain"], ["snow", "Snow"], ["fog", "Fog"]] as const) {
   const b = document.createElement("button"); b.textContent = t; b.ariaPressed = String(wxMode === k);
-  b.onclick = () => { wxMode = k; if (k === "live") offset = 0; for (const o of $("wx").children) (o as HTMLButtonElement).ariaPressed = String(o === b); dirty = true; };
+  b.onclick = () => { wxMode = k; if (k === "live") offset = 0; for (const o of $("wx").children) (o as HTMLButtonElement).ariaPressed = String(o === b); };
   $("wx").append(b);
 }
 $<HTMLInputElement>("hour").oninput = (e) => { offset += (+(e.target as HTMLInputElement).value - Math.floor(philly(now()).sec / 60)) * 6e4; };
-$<HTMLInputElement>("doy").oninput = (e) => { offset += (+(e.target as HTMLInputElement).value - philly(now()).doy) * 864e5; dirty = true; };
+$<HTMLInputElement>("doy").oninput = (e) => { offset += (+(e.target as HTMLInputElement).value - philly(now()).doy) * 864e5; };
 
 const PANELS = { places: "views", layers: "layers", time: "time" } as const;
 function panel(open: keyof typeof PANELS | null) {
@@ -383,9 +284,9 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") { panel(null); pick
 canvas.addEventListener("pointerdown", () => panel(null));
 $("back").onclick = () => { offset = 0; ($("wx").firstElementChild as HTMLButtonElement).click(); };
 
-let photo: Awaited<ReturnType<typeof import("./photo").photoCity>> = null, photoOn = false, photoLeft = 0, stream: Awaited<ReturnType<typeof import("./stream").streamCity>> | null = null;
+let photo: Awaited<ReturnType<typeof photoCity>> | null = null, photoLeft = 0;
 
-const aerial = new Aerial(renderer);
+
 let airport: Airport | null = null, jersey: RegionTimetable | null = null;
 function river() {
   const c = conditions, el = $("river");
@@ -531,8 +432,8 @@ function frame(t: number) {
   requestAnimationFrame(frame);
   const raw = (t - last) / 1000, dt = Math.min(0.1, raw); last = t; frames++;
   U.uTime.value += dt; wall += raw * 1000; const drift = Date.now() - wall; wall += Math.abs(drift) > 1500 ? drift : drift * Math.min(1, dt * 0.5);
-  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); const [fx, fz] = [THREE.MathUtils.lerp(camera.position.x, controls.target.x, 0.7), THREE.MathUtils.lerp(camera.position.z, controls.target.z, 0.7)]; if (stream) photoLeft = 0; else if (photoOn) photoLeft = photo!.look(camera.position, follow ? live?.vehicles.get(follow) : flight?.g1, facing()); else if (!pages) aerial.look(fx, fz, camera.position.y); lit = t; }
-  photo?.step(dt); stream?.step(t); live?.step(dt, wall); ships.group.visible = offset === 0 && on.get("ships")!; ships.step(dt, camera);
+  if (t - lit > 200) { light(); afloat = ships.group.visible ? ships.list() : []; counts(); card(); river(); status(); if (photo) photoLeft = photo.look(camera.position, follow ? live?.vehicles.get(follow) : flight?.g1, facing()); lit = t; }
+  photo?.step(dt); live?.step(dt, wall); ships.group.visible = offset === 0 && on.get("ships")!; ships.step(dt, camera);
   if (subway) { const p = philly(now()), sec = p.sec + (now().getTime() % 1000) / 1000; subway.step(p.key, p.dow, sec); if (live) jersey?.step(live, p.key, p.dow, sec); }
   const v = follow ? live?.vehicles.get(follow) : undefined, surface = !!v && v.kind !== "subway";
   lines.visible = on.get("lines")! && !surface; fleet.subwayVisible = !surface;
@@ -569,7 +470,7 @@ function frame(t: number) {
   }
   const d = camera.position.y + camera.position.distanceTo(controls.target) * 0.2, near = THREE.MathUtils.clamp(d * 0.03, 1, 40);
   if (Math.abs(near / camera.near - 1) > 0.1) { camera.near = near; camera.updateProjectionMatrix(); }
-  shadows(); stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value); if (live) spots.draw(live, camera, follow, on, 1 - wx().fog * 0.85); drawLabels(); drawTags();
+  stepTonight(); if (live) fleet.draw(live, camera, follow, on, U.uTime.value); if (live) spots.draw(live, camera, follow, on, 1 - wx().fog * 0.85); drawLabels(); drawTags();
   const w = wx(); fallM.uniforms.uSnowing!.value = w.snow > w.rain ? 1 : 0; fallM.uniforms.uAmt!.value = Math.max(w.rain, w.snow); fallP.visible = w.rain + w.snow > 0.02;
   sky.renderClouds(camera, dt, w.wind);
   composer.render(dt);
@@ -583,61 +484,32 @@ const geoWorker = (buildings: ArrayBuffer, ground: ArrayBuffer) => new Promise<G
   worker.onerror = (e) => no(new Error(e.message));
   worker.postMessage({ buildings, ground }, [buildings, ground]);
 });
-async function streamedCity() {
-  void bin("ground.bin").then((g) => geoWorker(new ArrayBuffer(4), g)).then((g) => ships.setWater(g.flats[2]!.position, g.flats[2]!.index));
-  $("credit").textContent = $("credit").textContent!.replace(/^.*?(?=Live:)/, "Our map data: ground heights from USGS, water © OpenStreetMap contributors. "); base.position.y = -40; atmo.uniforms.uHaze!.value = 0.000012; scene.add(stream!.group);
-}
-async function googleCity() {
-  void Promise.all([bin("ground.bin").then((g) => geoWorker(new ArrayBuffer(4), g)), pages ? new ArrayBuffer(0) : bin("trees.bin"), pages ? new ArrayBuffer(0) : bin("lamps.bin")]).then(([g, trees, lamps]) => { ships.setWater(g.flats[2]!.position, g.flats[2]!.index); bakeCityMap(renderer, g.flats, trees, lamps); });
-  base.position.y = -16; atmo.uniforms.uHaze!.value = 0.000012; scene.add(photo!.group);
-  $("credit").textContent = `Imagery: ${photo!.credits.replace(/\.$/, "")}. Local preview only. ${$("credit").textContent}`;
-  while (photo!.group.children.length < 60) { photo!.look(camera.position); photo!.step(0.03); await new Promise((ok) => setTimeout(ok, 0)); }
-}
-async function modelCity() {
-  const geo = Promise.all([bin("buildings.bin"), bin("ground.bin")]).then(([b, g]) => geoWorker(b, g)).then(addGeo);
-  const bfb = benFranklinBridge(); bulbs = bfb.bulbs; scene.add(bfb.group);
-  if (pages) return geo;
-  await Promise.all([geo, bin("trees.bin").then(addTrees), bin("lamps.bin").then(addLamps), bin("cityhall.bin").then(addCityHall)]);
-}
-
-let drop = 0;
 async function start() {
-  const saved = pages && q.get("city") === "photo" ? await choosePhotoFolder() : undefined;
-  if (pages) {
-    $("credit").textContent = "Map © OpenStreetMap contributors (ODbL). Transit: SEPTA, Amtraker, Indego. Weather: Open-Meteo, USGS, NOAA.";
-    const link = document.createElement("a");
-    link.href = saved ? "./" : "?city=photo";
-    link.textContent = saved ? "Online map" : "Open saved city";
-    link.style.cssText = "pointer-events:auto;color:inherit;display:inline-block;margin-top:8px;font-size:14px";
-    $("head").append(link);
-  }
   resize(); requestAnimationFrame(frame);
-  const key = import.meta.env.VITE_GOOGLE_TILES_KEY as string | undefined, want = q.get("city") ?? (import.meta.env.DEV ? "photo" : "stream");
-  if (want === "stream" && key) {
-    const { streamCity, DATUM } = await import("./stream");
-    stream = await streamCity(key, camera, renderer).catch((e) => { console.warn("Google tiles", e); return null; });
-    if (stream) await loadGround(`${root}data/terrain.bin`, DATUM).then(() => { drop = DATUM; bendGround(); });
-  }
-  if (saved || (import.meta.env.DEV && want === "photo")) {
-    [photo] = await Promise.all([import("./photo").then(m => m.photoCity(renderer, saved)),
-      saved ? withFileUrl(saved.get("ground.bin")!, loadGround) : loadGround()]);
-  }
-  photoOn = !!photo || !!stream;
-  const city = stream ? streamedCity() : photo ? googleCity() : modelCity();
-  await Promise.all([city, loadRoutes().then(async (r) => { if (stream) await loadRoads(r, `${root}data/roads.bin`, drop); else if (saved) await withFileUrl(saved.get("roads.bin")!, url => loadRoads(r, url)); else if (photo) await loadRoads(r);
+  const [city, geo, trees, lamps] = await Promise.all([
+    photoCity(renderer), bin("ground").then(g => geoWorker(new ArrayBuffer(4), g)),
+    bin("trees"), bin("lamps"), loadGround(),
+  ]);
+  ships.setWater(geo.flats[2]!.position, geo.flats[2]!.index);
+  bakeCityMap(renderer, geo.flats, trees, lamps);
+  base.position.y = -16; atmo.uniforms.uHaze!.value = 0.000012;
+  photo = city; scene.add(city.group);
+  $("credit").textContent = `Imagery: ${city.credits.replace(/\.$/, "")}. ${$("credit").textContent}`;
+  await loadRoutes().then(async (r) => {
+    await loadRoads(r);
     live = new Live(r); addLines(live);
     const l = live;
     subway = new Subway(await (await fetch(`${root}data/subway.json`)).json(), l);
-    every("surface", 15e3, () => l.surface()); every("rail", 20e3, () => l.rail()); every("amtrak", 60e3, () => l.amtrak()); if (!pages) every("planes", 12e3, () => l.planes());
-  })]);
-  loaded = true; dirty = true;
+    every("surface", 15e3, () => l.surface()); every("rail", 20e3, () => l.rail()); every("amtrak", 60e3, () => l.amtrak()); if (import.meta.env.DEV) every("planes", 12e3, () => l.planes());
+  });
+  loaded = true;
   const region = (await (await fetch(`${root}data/region.json`)).json()) as Region;
-  jersey = new RegionTimetable(region); airport = new Airport(region.runways); airport.group.position.y = photoOn ? -8 : 0; scene.add(airport.group);
+  jersey = new RegionTimetable(region); airport = new Airport(region.runways); airport.group.position.y = -8; scene.add(airport.group);
   const port = airport;
-  every("runways", 3e5, () => port.pollRunways()); if (!pages) every("board", 3e5, () => port.pollBoard());
+  every("runways", 3e5, () => port.pollRunways()); if (import.meta.env.DEV) every("board", 3e5, () => port.pollBoard());
   every("river", 9e5, pollRiver); every("tide", 36e4, pollTide); every("alerts", 3e5, pollAlerts);
   every("bikes", 60e3, pollBikes); every("weather", 6e5, pollWeather);
 }
 start().catch((e) => { $("now").textContent = `The city could not load. ${e instanceof Error ? e.message : ""}`; });
 
-Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, aerial, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });
+Object.assign(window, { __lp: { get ready() { return loaded; }, get frames() { return frames; }, get failures() { return [...failures]; }, get live() { return live; }, get ships() { return afloat; }, info: renderer.info, get photoLeft() { return photoLeft; }, tiers: (x: number, z: number, r: number) => photo?.tiers(x, z, r), ride: (id: string) => { picked = follow = id; }, fly } });
