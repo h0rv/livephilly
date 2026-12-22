@@ -113,8 +113,11 @@ export class Fleet {
     for (const v of live.vehicles.values()) {
       if (!on.get(v.kind) || (v.kind === "subway" && !this.subwayVisible) || (under(v) && v.id !== follow && !on.get("lines"))) continue;
       const d = camera.position.distanceTo(P.set(v.x, v.y, v.z)), plane = v.kind === "plane";
+      const train = v.kind === "amtrak" || v.kind === "rail" || v.kind === "subway" || v.kind === "jersey";
+      // A lone GPS fix doesn't tell us where the rest of the train is.
+      if (train && !v.path) continue;
       const chopper = plane && /^heli/.test(v.consist[0]?.m ?? "");
-      const k = (v.show ?? 1) * (chopper ? THREE.MathUtils.clamp(d / 420, 1.6, 14) : v.id === follow ? 1 : plane ? THREE.MathUtils.clamp(d / 1300, 1, 7) : THREE.MathUtils.clamp(d / 620, 1, v.cars > 2 ? 2.2 : 4.5));
+      const k = train ? 1 : (v.show ?? 1) * (chopper ? THREE.MathUtils.clamp(d / 420, 1.6, 14) : v.id === follow ? 1 : plane ? THREE.MathUtils.clamp(d / 1300, 1, 7) : THREE.MathUtils.clamp(d / 620, 1, 4.5));
       if (k <= 0) continue;
       const sig = plane ? 0 : signCell(v.title.startsWith("to ") ? `${v.route} ${v.title.slice(3)}` : v.title.includes(" to ") ? `${v.route} ${v.title.slice(v.title.indexOf(" to ") + 4)}` : v.route);
       if (!plane && v.id !== follow && d > 2500 && (v.x < -4600 || v.x > 3500 || v.z < -3800 || v.z > 6600)) continue;
@@ -125,6 +128,8 @@ export class Fleet {
         const m = this.model(car.m), mid = o + m.len / 2;
         let x: number, z: number, h: number;
         if (v.path) {
+          // Never extend the first track segment beyond a terminal.
+          if (train && v.s < o + m.len) break;
           const [x0, z0, ha] = along(v.path, v.s - (mid - m.bogie) * k), [x1, z1] = along(v.path, v.s - (mid + m.bogie) * k);
           x = (x0 + x1) / 2; z = (z0 + z1) / 2; h = Math.hypot(x0 - x1, z0 - z1) > 0.5 ? Math.atan2(x0 - x1, -(z0 - z1)) : ha;
           x += Math.cos(h) * lane; z += Math.sin(h) * lane;

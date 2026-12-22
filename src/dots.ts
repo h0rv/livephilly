@@ -19,7 +19,8 @@ export function dots(ratio: () => number) {
       m.uniforms.uSize!.value = ratio();
       for (const v of live.vehicles.values()) {
         if (n >= MAX || !on.get(v.kind) || v.kind === "plane" || (under(v) && !on.get("lines"))) continue;
-        const y = height(v) + 8.6, d = camera.position.distanceTo(P.set(v.x, y, v.z)), a = Math.min(1, Math.max(0, (d - 800) / 500)) * Math.min(1, Math.max(0, (8800 - d) / 3500)) * (v.show ?? 1) * clear, mine = v.id === follow && d > 300;
+        const markerOnly = !v.path && (v.kind === "amtrak" || v.kind === "rail");
+        const y = height(v) + 8.6, d = camera.position.distanceTo(P.set(v.x, y, v.z)), a = (markerOnly ? 1 : Math.min(1, Math.max(0, (d - 800) / 500))) * Math.min(1, Math.max(0, (8800 - d) / 3500)) * (v.show ?? 1) * clear, mine = v.id === follow && d > 300;
         if (a < 0.02 && !mine) continue;
         C.set(v.color); if (C.r * 0.3 + C.g * 0.59 + C.b * 0.11 < 0.09) C.set(KINDS[v.kind].color); pos.setXYZ(n, v.x, y, v.z); tint.setXYZW(n++, C.r, C.g, C.b, mine ? 1 : a);
       }

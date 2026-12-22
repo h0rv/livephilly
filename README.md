@@ -36,6 +36,8 @@ Run `bun run deploy` from a machine with the saved city and Cloudflare access. W
 
 The viewer displays the imagery credits from the saved index. Google Earth and Vexcel Imaging US, Inc. supplied the current imagery. Parks, trees and street lights use City of Philadelphia data. The water mask uses the US Census Bureau's 2024 TIGER/Line area water files for Philadelphia and Camden counties.
 
+Amtrak trains follow the [Amtrak GTFS feed](https://content.amtrak.com/content/gtfs/GTFS.zip). `src/amtrak.json` contains the Philadelphia sections of shapes 349 and 106 from the December 21, 2026 feed. The western approach ends at 30th Street, where the train reverses. The viewer shows a position marker instead of guessing the path of a train that has no matching track. It ignores Amtrak fixes older than ten minutes.
+
 SEPTA provides bus, trolley and Regional Rail positions. The subway, El, PATCO, Atlantic City Line and River LINE follow timetables. Amtraker, Indego, Open Meteo, USGS and NOAA provide other live data. The time slider changes daylight, season and subway schedules. Other live vehicles stay at their current positions.
 
 `bun run data` refreshes the masks and transit data. It requires Python 3 and uv. The original photo capture scripts reference a separate `../isophilly` checkout. They are not part of the build or deployment.

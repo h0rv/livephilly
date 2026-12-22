@@ -1,4 +1,5 @@
 import { septa } from "./septa";
+import amtrakTracks from "./amtrak.json";
 export const LON0 = -75.1636, LAT0 = 39.9526;
 const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180), KZ = 111132;
 export const toXZ = (lon: number, lat: number): [number, number] => [(lon - LON0) * KX, -(lat - LAT0) * KZ];
@@ -46,13 +47,24 @@ export async function loadRoads(routes: Map<string, Route>, url = "/photo/roads.
   const b = await r.arrayBuffer(), n = new Uint32Array(b, 0, 1)[0]!, head = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))) as Record<string, [number, number]>;
   for (const [id, route] of routes) for (const p of route.paths) { const at = head[`${id}/${p.id}`]; if (at) p.h = new Int16Array(b, 4 + n + at[0] * 2, at[1]).map((v) => v - drop * 10); }
 }
+function makePath(id: string, points: number[]): Path {
+  const p = new Float32Array(points), s = new Float32Array(p.length / 2);
+  for (let i = 1; i < s.length; i++) s[i] = s[i - 1]! + Math.hypot(p[2 * i]! - p[2 * i - 2]!, p[2 * i + 1]! - p[2 * i - 1]!);
+  return { id, p, s };
+}
+
+// Amtrak GTFS, Dec 21, 2026: Northeast Corridor (349) and the western
+// approach (106). Split at the 30th Street reversal so cars cannot fold back.
+function directions(name: string, coords: number[][]) {
+  const points = coords.map(([lon, lat]) => toXZ(lon!, lat!));
+  return [makePath(name, points.flat()), makePath(`${name}-reverse`, points.reverse().flat())];
+}
+const corridor = directions("nec", amtrakTracks.corridor);
+const keystone = [...corridor, ...directions("west", amtrakTracks.west)];
+
 export async function loadRoutes(): Promise<Map<string, Route>> {
   const raw = (await (await fetch(`${import.meta.env.BASE_URL}data/routes.json`)).json()) as Record<string, { name: string; color: string; type: number; shapes: { id: string; p: number[] }[] }>;
-  return new Map(Object.entries(raw).map(([k, r]) => [k, { name: r.name, color: `#${r.color}`, type: r.type, paths: r.shapes.map((h) => {
-    const p = new Float32Array(h.p), s = new Float32Array(p.length / 2);
-    for (let i = 1; i < s.length; i++) s[i] = s[i - 1]! + Math.hypot(p[2 * i]! - p[2 * i - 2]!, p[2 * i + 1]! - p[2 * i - 1]!);
-    return { id: h.id, p, s };
-  }) }]));
+  return new Map(Object.entries(raw).map(([k, r]) => [k, { name: r.name, color: `#${r.color}`, type: r.type, paths: r.shapes.map(h => makePath(h.id, h.p)) }]));
 }
 
 export function along(path: Path, s: number): [number, number, number] {
@@ -108,16 +120,15 @@ async function getJson<T>(url: string): Promise<T> {
 export class Live {
   vehicles = new Map<string, Vehicle>();
   ok = new Map<Kind, number>();
-  private trunk: Path[];
-  constructor(readonly routes: Map<string, Route>) { this.trunk = ["TRE", "WIL", "PAO"].flatMap((r) => routes.get(r)?.paths ?? []); }
+  constructor(readonly routes: Map<string, Route>) {}
 
-  private place(id: string, lon: number, lat: number, heading: number | null, gap: number, base: Pick<Vehicle, "kind" | "route" | "color" | "title" | "lines" | "consist" | "link" | "stamp">) {
+  private place(id: string, lon: number, lat: number, heading: number | null, gap: number, base: Pick<Vehicle, "kind" | "route" | "color" | "title" | "lines" | "consist" | "link" | "stamp">, paths = this.routes.get(base.route)?.paths ?? []) {
     const [x, z] = toXZ(lon, lat);
     if (!Number.isFinite(x) || Math.abs(x) > 14000 || Math.abs(z) > 14000) return;
     const old = this.vehicles.get(id), report = `${lon},${lat}`, now = Date.now();
     if (old?.report === report) { Object.assign(old, base, { cars: base.consist.length, seen: now }); return; }
     let path: Path | null = null, s = 0, best = base.kind === "amtrak" ? 320 : base.kind === "rail" ? 160 : 70;
-    for (const p of base.kind === "amtrak" ? this.trunk : (this.routes.get(base.route)?.paths ?? [])) {
+    for (const p of paths) {
       const q = project(p, x, z);
       const cost = q.d + (heading === null ? 0 : turn(q.dir, heading) > 1.9 ? 45 : 0) - (old?.path === p ? 30 : 0);
       if (q.d < 160 && cost < best) { best = cost; path = p; s = q.s; }
@@ -172,11 +183,15 @@ export class Live {
   }
 
   async amtrak() {
-    type T = { trainID: string; trainNum: string; routeName: string; lat: number; lon: number; velocity: number; destName: string; trainState: string; heading?: string };
+    type T = { trainID: string; trainNum: string; routeName: string; lat: number; lon: number; velocity: number; destName: string; trainState: string; heading?: string; lastValTS?: string };
     const d = await getJson<Record<string, T[]>>("https://api-v3.amtraker.com/v3/trains");
     for (const t of Object.values(d).flat()) {
       if (t.trainState !== "Active" || Math.abs(t.lat - LAT0) > 0.12 || Math.abs(t.lon - LON0) > 0.15) continue;
-      this.place(`a${t.trainID}`, t.lon, t.lat, t.heading !== undefined && t.heading in COMPASS ? (COMPASS[t.heading]! * Math.PI) / 180 : null, 60, { kind: "amtrak", route: "Amtrak", color: "#1d6fa5", consist: amtrakCars(t.routeName), link: { href: `https://amtraker.com/trains/${t.trainNum}`, text: "Track on Amtraker" }, title: `${t.routeName} to ${t.destName}`, lines: [`Train ${t.trainNum}`, `${Math.round(t.velocity)} mph`] });
+      // The feed can keep a departed train marked Active at its old platform.
+      const stamp = t.lastValTS ? Date.parse(t.lastValTS) : NaN;
+      if (Date.now() - stamp > 600_000) { this.vehicles.delete(`a${t.trainID}`); continue; }
+      this.place(`a${t.trainID}`, t.lon, t.lat, t.heading !== undefined && t.heading in COMPASS ? (COMPASS[t.heading]! * Math.PI) / 180 : null, 60, { kind: "amtrak", route: "Amtrak", stamp: Number.isFinite(stamp) ? stamp : undefined, color: "#1d6fa5", consist: amtrakCars(t.routeName), link: { href: `https://amtraker.com/trains/${t.trainNum}`, text: "Track on Amtraker" }, title: `${t.routeName} to ${t.destName}`, lines: [`Train ${t.trainNum}`, `${Math.round(t.velocity)} mph`] },
+        /Keystone|Pennsylvanian/i.test(t.routeName) ? keystone : corridor);
     }
     this.sweep(["amtrak"], 400e3);
   }
